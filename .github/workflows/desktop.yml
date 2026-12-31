@@ -23,6 +23,19 @@ jobs:
         env:
           BUILD_NUMBER: ${{ github.run_number }}
           VITE_GOOGLE_MAPS_API_KEY: ${{ secrets.VITE_GOOGLE_MAPS_API_KEY }}
-      - run: gh release create "v${{ github.run_number }}" release/LedgerSheet-Setup.exe release/web.zip --title "LedgerSheet ${{ github.run_number }}" --notes "Automatic build" --latest
+      - name: Build Android app
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Add the ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD secrets to build the Android app."
+            exit 1
+          fi
+          sudo apt-get install -y aapt apksigner zipalign android-sdk-platform-23 dalvik-exchange
+          echo "$ANDROID_KEYSTORE" | base64 -d > "$RUNNER_TEMP/android.keystore"
+          KEYSTORE="$RUNNER_TEMP/android.keystore" sh android/build.sh
+      - run: gh release create "v${{ github.run_number }}" release/LedgerSheet-Setup.exe release/LedgerSheet.apk release/web.zip --title "LedgerSheet ${{ github.run_number }}" --notes "Automatic build" --latest
         env:
           GH_TOKEN: ${{ github.token }}
