@@ -275,6 +275,7 @@
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "username": { "type": "string", "minLength": 1, "maxLength": 40 },
         "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 120, "description": "Optional login email linking this operator to an Email & Password or Google account." },
         "role": { "type": "string", "enum": ["Owner", "Manager", "Cashier", "Accountant"] },
         "phone": { "type": "string", "maxLength": 40 },
         "branch": { "type": "string", "maxLength": 80 },
@@ -355,6 +356,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "orderNo", "date", "customerName", "channel", "itemDescription", "quantity", "unitPrice", "total", "status", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Email-indexed membership link enabling invited staff to sign in with their own Email & Password or Google account and access a shared workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberEmail": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "posUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["Owner", "Manager", "Cashier", "Accountant"] },
+        "status": { "type": "string", "enum": ["Active", "Suspended"] },
+        "workspaceName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memberEmail", "posUserId", "role", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -405,6 +422,14 @@
     "/workspaces/{ownerId}/customer_credits/{creditId}": {
       "schema": { "$ref": "#/entities/CustomerCredit" },
       "description": "Owner-private customer credit balances (debtors ledger) with partial/full repayment tracking."
+    },
+    "/member_invites/{memberEmail}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Private email-exact lookup mapping an invited staff email to their assigned workspace owner."
+    },
+    "/workspaces/{ownerId}/members/{memberEmail}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Workspace-scoped membership index used by security rules for single-lookup multi-user RBAC."
     },
     "/workspaces/{ownerId}/online_orders/{orderId}": {
       "schema": { "$ref": "#/entities/OnlineOrderRecord" },

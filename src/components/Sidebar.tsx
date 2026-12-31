@@ -75,6 +75,12 @@ interface SidebarProps {
   onOpenAutomation: () => void;
   userEmail?: string | null;
   userName?: string | null;
+  activeOperator?: {
+    fullName: string;
+    username?: string;
+    role: string;
+  } | null;
+  onLockSwitchUser?: () => void;
   onOpenChangePassword: () => void;
   onOpenOfflinePin?: () => void;
   onSignOut: () => void;
@@ -228,6 +234,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenAutomation,
   userEmail,
   userName,
+  activeOperator = null,
+  onLockSwitchUser,
   onOpenChangePassword,
   onOpenOfflinePin,
   onSignOut,
@@ -554,10 +562,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="px-4 py-3 border-t border-white/15 bg-[#190A03]/55">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-white truncate">{userName || 'Workspace Owner'}</div>
-            <div className="text-[11px] text-orange-100 truncate">{userEmail || ''}</div>
+            <div className="text-xs font-semibold text-white truncate">
+              {activeOperator?.fullName || userName || 'Workspace Owner'}
+            </div>
+            <div className="text-[11px] text-orange-100 truncate">
+              {activeOperator
+                ? `${activeOperator.username ? `@${activeOperator.username} · ` : ''}${activeOperator.role}`
+                : userEmail || ''}
+            </div>
           </div>
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
+            {onLockSwitchUser && (
+              <button
+                type="button"
+                onClick={() => {
+                  onCloseMobile();
+                  onLockSwitchUser();
+                }}
+                title="Lock terminal & switch user"
+                aria-label="Lock terminal and switch user"
+                className="p-2 rounded-lg text-amber-200 hover:text-white hover:bg-white/15 transition-colors cursor-pointer"
+              >
+                <Users className="w-4 h-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

@@ -26,6 +26,36 @@ service cloud.firestore {
       return isVerified() && request.auth.uid == ownerId;
     }
 
+    function callerEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function hasCallerEmail() {
+      return isVerified()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string;
+    }
+
+    function isValidEmailDocId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 120 && id.matches('^[^/\\s]+@[^/\\s]+$');
+    }
+
+    function isActiveMember(ownerId) {
+      let memberPath = /databases/$(database)/documents/workspaces/$(ownerId)/members/$(callerEmail());
+      return hasCallerEmail()
+        && exists(memberPath)
+        && get(memberPath).data.status == 'Active';
+    }
+
+    function canAccessWorkspace(ownerId) {
+      return isOwner(ownerId) || isActiveMember(ownerId);
+    }
+
+    function isMemberAdmin(ownerId) {
+      let memberPath = /databases/$(database)/documents/workspaces/$(ownerId)/members/$(callerEmail());
+      return isActiveMember(ownerId) && get(memberPath).data.role == 'Owner';
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -135,7 +165,6 @@ service cloud.firestore {
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == ownerId
-        && data.ownerId == request.auth.uid
         && isReqStr(data, 'invoiceNo', 1, 40)
         && isReqStr(data, 'date', 4, 20)
         && isReqStr(data, 'customerName', 1, 120)
@@ -172,7 +201,6 @@ service cloud.firestore {
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == ownerId
-        && data.ownerId == request.auth.uid
         && isReqStr(data, 'refNo', 1, 40)
         && isReqStr(data, 'date', 4, 20)
         && isReqStr(data, 'vendor', 1, 120)
@@ -203,7 +231,6 @@ service cloud.firestore {
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == ownerId
-        && data.ownerId == request.auth.uid
         && isReqStr(data, 'sku', 1, 40)
         && isReqStr(data, 'name', 1, 120)
         && isReqStr(data, 'category', 1, 60)
@@ -236,7 +263,6 @@ service cloud.firestore {
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == ownerId
-        && data.ownerId == request.auth.uid
         && isReqStr(data, 'code', 1, 40)
         && isReqStr(data, 'name', 1, 120)
         && isOptStr(data, 'company', 120)
@@ -265,7 +291,6 @@ service cloud.firestore {
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == ownerId
-        && data.ownerId == request.auth.uid
         && isReqStr(data, 'code', 1, 40)
         && isReqStr(data, 'name', 1, 120)
         && isOptStr(data, 'contactPerson', 120)
@@ -294,7 +319,6 @@ service cloud.firestore {
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == ownerId
-        && data.ownerId == request.auth.uid
         && isReqStr(data, 'employeeCode', 1, 40)
         && isReqStr(data, 'fullName', 1, 120)
         && isReqStr(data, 'role', 1, 80)
@@ -326,7 +350,6 @@ service cloud.firestore {
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == ownerId
-        && data.ownerId == request.auth.uid
         && isReqStr(data, 'purchaseNo', 1, 40)
         && isReqStr(data, 'date', 4, 20)
         && isReqStr(data, 'supplier', 1, 120)
@@ -368,7 +391,6 @@ service cloud.firestore {
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == ownerId
-        && data.ownerId == request.auth.uid
         && isReqStr(data, 'receiptNo', 1, 40)
         && isReqStr(data, 'date', 4, 20)
         && isOptStr(data, 'time', 20)
@@ -420,7 +442,6 @@ service cloud.firestore {
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == ownerId
-        && data.ownerId == request.auth.uid
         && isReqStr(data, 'refNo', 1, 40)
         && isReqStr(data, 'date', 4, 20)
         && data.account in ['Cash Drawer', 'MTN MoMo Wallet', 'Airtel Money Wallet', 'Bank Account']
@@ -438,7 +459,7 @@ service cloud.firestore {
 
     function isValidPosUser(data, ownerId) {
       let allowedKeys = [
-        'ownerId', 'username', 'fullName', 'role', 'phone', 'branch',
+        'ownerId', 'username', 'fullName', 'email', 'role', 'phone', 'branch',
         'pinHash', 'canSell', 'canDiscount', 'canFiscalize', 'canRefund',
         'canManageStock', 'canViewAccounts', 'canManageUsers',
         'status', 'notes', 'createdAt', 'updatedAt'
@@ -454,9 +475,9 @@ service cloud.firestore {
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == ownerId
-        && data.ownerId == request.auth.uid
         && isReqStr(data, 'username', 1, 40)
         && isReqStr(data, 'fullName', 1, 100)
+        && isOptStr(data, 'email', 120)
         && data.role in ['Owner', 'Manager', 'Cashier', 'Accountant']
         && isOptStr(data, 'phone', 40)
         && isOptStr(data, 'branch', 80)
@@ -470,6 +491,31 @@ service cloud.firestore {
         && isBoolField(data, 'canManageUsers')
         && data.status in ['Active', 'Suspended']
         && isOptStr(data, 'notes', 240)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemberDoc(data, ownerId, memberEmail) {
+      let allowedKeys = [
+        'ownerId', 'memberEmail', 'posUserId', 'role', 'status',
+        'workspaceName', 'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerId', 'memberEmail', 'posUserId', 'role', 'status',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && isReqStr(data, 'memberEmail', 3, 120)
+        && data.memberEmail == memberEmail
+        && data.posUserId is string
+        && isValidId(data.posUserId)
+        && data.role in ['Owner', 'Manager', 'Cashier', 'Accountant']
+        && data.status in ['Active', 'Suspended']
+        && isOptStr(data, 'workspaceName', 120)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -491,7 +537,6 @@ service cloud.firestore {
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == ownerId
-        && data.ownerId == request.auth.uid
         && isReqStr(data, 'creditRef', 1, 40)
         && isReqStr(data, 'date', 4, 20)
         && isOptStr(data, 'dueDate', 20)
@@ -528,7 +573,6 @@ service cloud.firestore {
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == ownerId
-        && data.ownerId == request.auth.uid
         && isReqStr(data, 'orderNo', 1, 40)
         && isReqStr(data, 'date', 4, 20)
         && isReqStr(data, 'customerName', 1, 120)
@@ -555,9 +599,43 @@ service cloud.firestore {
     // ---------------------------------------------------------
     // Collection Rules: Workspaces & Workbook Sheets
     // ---------------------------------------------------------
+    // Top-level private invite lookup (email-exact get only; never listable)
+    match /member_invites/{memberEmail} {
+      allow get: if isValidEmailDocId(memberEmail)
+        && hasCallerEmail()
+        && (
+          memberEmail == callerEmail()
+          || existing().ownerId == request.auth.uid
+          || isMemberAdmin(existing().ownerId)
+        );
+      allow list: if false;
+
+      allow create: if isValidEmailDocId(memberEmail)
+        && isVerified()
+        && incoming().ownerId is string
+        && isValidId(incoming().ownerId)
+        && (isOwner(incoming().ownerId) || isMemberAdmin(incoming().ownerId))
+        && isValidMemberDoc(incoming(), incoming().ownerId, memberEmail)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && hasWorkspaceAfter(incoming().ownerId);
+
+      allow update: if isValidEmailDocId(memberEmail)
+        && isVerified()
+        && (isOwner(existing().ownerId) || isMemberAdmin(existing().ownerId))
+        && isValidMemberDoc(incoming(), existing().ownerId, memberEmail)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidEmailDocId(memberEmail)
+        && isVerified()
+        && (isOwner(existing().ownerId) || isMemberAdmin(existing().ownerId));
+    }
+
     match /workspaces/{ownerId} {
-      allow get: if isValidId(ownerId) && isOwner(ownerId);
-      allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+      allow get: if isValidId(ownerId) && canAccessWorkspace(ownerId);
+      allow list: if isOwner(ownerId) && existing().ownerId == ownerId;
 
       allow create: if isValidId(ownerId)
         && isOwner(ownerId)
@@ -590,12 +668,12 @@ service cloud.firestore {
 
       // Sheet: Sales & Invoices
       match /sales/{saleId} {
-        allow get: if isValidId(ownerId) && isValidId(saleId) && isOwner(ownerId);
-        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(ownerId) && isValidId(saleId) && canAccessWorkspace(ownerId);
+        allow list: if canAccessWorkspace(ownerId) && existing().ownerId == ownerId;
 
         allow create: if isValidId(ownerId)
           && isValidId(saleId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && isValidSale(incoming(), ownerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -604,7 +682,7 @@ service cloud.firestore {
         allow update: if isValidSale(incoming(), ownerId)
           && isValidId(ownerId)
           && isValidId(saleId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -618,17 +696,17 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           );
 
-        allow delete: if isValidId(ownerId) && isValidId(saleId) && isOwner(ownerId);
+        allow delete: if isValidId(ownerId) && isValidId(saleId) && canAccessWorkspace(ownerId);
       }
 
       // Sheet: Expenses & Bills
       match /expenses/{expenseId} {
-        allow get: if isValidId(ownerId) && isValidId(expenseId) && isOwner(ownerId);
-        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(ownerId) && isValidId(expenseId) && canAccessWorkspace(ownerId);
+        allow list: if canAccessWorkspace(ownerId) && existing().ownerId == ownerId;
 
         allow create: if isValidId(ownerId)
           && isValidId(expenseId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && isValidExpense(incoming(), ownerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -637,7 +715,7 @@ service cloud.firestore {
         allow update: if isValidExpense(incoming(), ownerId)
           && isValidId(ownerId)
           && isValidId(expenseId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -649,17 +727,17 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           );
 
-        allow delete: if isValidId(ownerId) && isValidId(expenseId) && isOwner(ownerId);
+        allow delete: if isValidId(ownerId) && isValidId(expenseId) && canAccessWorkspace(ownerId);
       }
 
       // Sheet: Inventory & Stock
       match /inventory/{itemId} {
-        allow get: if isValidId(ownerId) && isValidId(itemId) && isOwner(ownerId);
-        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(ownerId) && isValidId(itemId) && canAccessWorkspace(ownerId);
+        allow list: if canAccessWorkspace(ownerId) && existing().ownerId == ownerId;
 
         allow create: if isValidId(ownerId)
           && isValidId(itemId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && isValidInventory(incoming(), ownerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -668,7 +746,7 @@ service cloud.firestore {
         allow update: if isValidInventory(incoming(), ownerId)
           && isValidId(ownerId)
           && isValidId(itemId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -686,17 +764,17 @@ service cloud.firestore {
             ])
           );
 
-        allow delete: if isValidId(ownerId) && isValidId(itemId) && isOwner(ownerId);
+        allow delete: if isValidId(ownerId) && isValidId(itemId) && canAccessWorkspace(ownerId);
       }
 
       // Sheet: Customers & Clients
       match /customers/{customerId} {
-        allow get: if isValidId(ownerId) && isValidId(customerId) && isOwner(ownerId);
-        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(ownerId) && isValidId(customerId) && canAccessWorkspace(ownerId);
+        allow list: if canAccessWorkspace(ownerId) && existing().ownerId == ownerId;
 
         allow create: if isValidId(ownerId)
           && isValidId(customerId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && isValidCustomer(incoming(), ownerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -705,7 +783,7 @@ service cloud.firestore {
         allow update: if isValidCustomer(incoming(), ownerId)
           && isValidId(ownerId)
           && isValidId(customerId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -717,17 +795,17 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           );
 
-        allow delete: if isValidId(ownerId) && isValidId(customerId) && isOwner(ownerId);
+        allow delete: if isValidId(ownerId) && isValidId(customerId) && canAccessWorkspace(ownerId);
       }
 
       // Sheet: Suppliers Directory (auto-synced with Stock Purchases & Inventory)
       match /suppliers/{supplierId} {
-        allow get: if isValidId(ownerId) && isValidId(supplierId) && isOwner(ownerId);
-        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(ownerId) && isValidId(supplierId) && canAccessWorkspace(ownerId);
+        allow list: if canAccessWorkspace(ownerId) && existing().ownerId == ownerId;
 
         allow create: if isValidId(ownerId)
           && isValidId(supplierId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && isValidSupplier(incoming(), ownerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -736,7 +814,7 @@ service cloud.firestore {
         allow update: if isValidSupplier(incoming(), ownerId)
           && isValidId(ownerId)
           && isValidId(supplierId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -748,17 +826,17 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           );
 
-        allow delete: if isValidId(ownerId) && isValidId(supplierId) && isOwner(ownerId);
+        allow delete: if isValidId(ownerId) && isValidId(supplierId) && canAccessWorkspace(ownerId);
       }
 
       // Sheet: Team & Payroll
       match /staff/{staffId} {
-        allow get: if isValidId(ownerId) && isValidId(staffId) && isOwner(ownerId);
-        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(ownerId) && isValidId(staffId) && canAccessWorkspace(ownerId);
+        allow list: if canAccessWorkspace(ownerId) && existing().ownerId == ownerId;
 
         allow create: if isValidId(ownerId)
           && isValidId(staffId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && isValidStaff(incoming(), ownerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -767,7 +845,7 @@ service cloud.firestore {
         allow update: if isValidStaff(incoming(), ownerId)
           && isValidId(ownerId)
           && isValidId(staffId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -780,17 +858,17 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           );
 
-        allow delete: if isValidId(ownerId) && isValidId(staffId) && isOwner(ownerId);
+        allow delete: if isValidId(ownerId) && isValidId(staffId) && canAccessWorkspace(ownerId);
       }
 
       // Sheet: Stock Purchases (linked directly to Inventory & Stock)
       match /purchases/{purchaseId} {
-        allow get: if isValidId(ownerId) && isValidId(purchaseId) && isOwner(ownerId);
-        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(ownerId) && isValidId(purchaseId) && canAccessWorkspace(ownerId);
+        allow list: if canAccessWorkspace(ownerId) && existing().ownerId == ownerId;
 
         allow create: if isValidId(ownerId)
           && isValidId(purchaseId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && isValidPurchase(incoming(), ownerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -799,7 +877,7 @@ service cloud.firestore {
         allow update: if isValidPurchase(incoming(), ownerId)
           && isValidId(ownerId)
           && isValidId(purchaseId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -812,17 +890,17 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           );
 
-        allow delete: if isValidId(ownerId) && isValidId(purchaseId) && isOwner(ownerId);
+        allow delete: if isValidId(ownerId) && isValidId(purchaseId) && canAccessWorkspace(ownerId);
       }
 
       // POS: Receipts (EFRIS & Mobile Money)
       match /pos_receipts/{receiptId} {
-        allow get: if isValidId(ownerId) && isValidId(receiptId) && isOwner(ownerId);
-        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(ownerId) && isValidId(receiptId) && canAccessWorkspace(ownerId);
+        allow list: if canAccessWorkspace(ownerId) && existing().ownerId == ownerId;
 
         allow create: if isValidId(ownerId)
           && isValidId(receiptId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && isValidPosReceipt(incoming(), ownerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -831,7 +909,7 @@ service cloud.firestore {
         allow update: if isValidPosReceipt(incoming(), ownerId)
           && isValidId(ownerId)
           && isValidId(receiptId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -859,17 +937,17 @@ service cloud.firestore {
             ])
           );
 
-        allow delete: if isValidId(ownerId) && isValidId(receiptId) && isOwner(ownerId);
+        allow delete: if isValidId(ownerId) && isValidId(receiptId) && canAccessWorkspace(ownerId);
       }
 
       // POS: Accounts & Cashbook Ledger
       match /pos_accounts/{entryId} {
-        allow get: if isValidId(ownerId) && isValidId(entryId) && isOwner(ownerId);
-        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(ownerId) && isValidId(entryId) && canAccessWorkspace(ownerId);
+        allow list: if canAccessWorkspace(ownerId) && existing().ownerId == ownerId;
 
         allow create: if isValidId(ownerId)
           && isValidId(entryId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && isValidPosAccountEntry(incoming(), ownerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -878,7 +956,7 @@ service cloud.firestore {
         allow update: if isValidPosAccountEntry(incoming(), ownerId)
           && isValidId(ownerId)
           && isValidId(entryId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -891,17 +969,45 @@ service cloud.firestore {
             ])
           );
 
-        allow delete: if isValidId(ownerId) && isValidId(entryId) && isOwner(ownerId);
+        allow delete: if isValidId(ownerId) && isValidId(entryId) && canAccessWorkspace(ownerId);
+      }
+
+      // POS: Workspace Members (email-indexed RBAC access)
+      match /members/{memberEmail} {
+        allow get: if isValidId(ownerId)
+          && isValidEmailDocId(memberEmail)
+          && (isOwner(ownerId) || (hasCallerEmail() && memberEmail == callerEmail()));
+        allow list: if isOwner(ownerId) && existing().ownerId == ownerId;
+
+        allow create: if isValidId(ownerId)
+          && isValidEmailDocId(memberEmail)
+          && (isOwner(ownerId) || isMemberAdmin(ownerId))
+          && isValidMemberDoc(incoming(), ownerId, memberEmail)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(ownerId);
+
+        allow update: if isValidId(ownerId)
+          && isValidEmailDocId(memberEmail)
+          && (isOwner(ownerId) || isMemberAdmin(ownerId))
+          && isValidMemberDoc(incoming(), ownerId, memberEmail)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isValidId(ownerId)
+          && isValidEmailDocId(memberEmail)
+          && (isOwner(ownerId) || isMemberAdmin(ownerId));
       }
 
       // POS: Terminal Users & Roles
       match /pos_users/{userId} {
-        allow get: if isValidId(ownerId) && isValidId(userId) && isOwner(ownerId);
-        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(ownerId) && isValidId(userId) && canAccessWorkspace(ownerId);
+        allow list: if canAccessWorkspace(ownerId) && existing().ownerId == ownerId;
 
         allow create: if isValidId(ownerId)
           && isValidId(userId)
-          && isOwner(ownerId)
+          && (isOwner(ownerId) || isMemberAdmin(ownerId))
           && isValidPosUser(incoming(), ownerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -910,13 +1016,13 @@ service cloud.firestore {
         allow update: if isValidPosUser(incoming(), ownerId)
           && isValidId(ownerId)
           && isValidId(userId)
-          && isOwner(ownerId)
+          && (isOwner(ownerId) || isMemberAdmin(ownerId))
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'username', 'fullName', 'role', 'phone', 'branch', 'pinHash',
+              'username', 'fullName', 'email', 'role', 'phone', 'branch', 'pinHash',
               'canSell', 'canDiscount', 'canFiscalize', 'canRefund',
               'canManageStock', 'canViewAccounts', 'canManageUsers',
               'status', 'notes', 'updatedAt'
@@ -924,17 +1030,17 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           );
 
-        allow delete: if isValidId(ownerId) && isValidId(userId) && isOwner(ownerId);
+        allow delete: if isValidId(ownerId) && isValidId(userId) && (isOwner(ownerId) || isMemberAdmin(ownerId));
       }
 
       // POS: Customer Credit & Debtors Ledger (ekyapa)
       match /customer_credits/{creditId} {
-        allow get: if isValidId(ownerId) && isValidId(creditId) && isOwner(ownerId);
-        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(ownerId) && isValidId(creditId) && canAccessWorkspace(ownerId);
+        allow list: if canAccessWorkspace(ownerId) && existing().ownerId == ownerId;
 
         allow create: if isValidId(ownerId)
           && isValidId(creditId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && isValidCustomerCredit(incoming(), ownerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -943,7 +1049,7 @@ service cloud.firestore {
         allow update: if isValidCustomerCredit(incoming(), ownerId)
           && isValidId(ownerId)
           && isValidId(creditId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -962,17 +1068,17 @@ service cloud.firestore {
             ])
           );
 
-        allow delete: if isValidId(ownerId) && isValidId(creditId) && isOwner(ownerId);
+        allow delete: if isValidId(ownerId) && isValidId(creditId) && canAccessWorkspace(ownerId);
       }
 
       // Online Orders & Queries (WhatsApp, Email, TikTok, Web Form)
       match /online_orders/{orderId} {
-        allow get: if isValidId(ownerId) && isValidId(orderId) && isOwner(ownerId);
-        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(ownerId) && isValidId(orderId) && canAccessWorkspace(ownerId);
+        allow list: if canAccessWorkspace(ownerId) && existing().ownerId == ownerId;
 
         allow create: if isValidId(ownerId)
           && isValidId(orderId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && isValidOnlineOrder(incoming(), ownerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -981,7 +1087,7 @@ service cloud.firestore {
         allow update: if isValidOnlineOrder(incoming(), ownerId)
           && isValidId(ownerId)
           && isValidId(orderId)
-          && isOwner(ownerId)
+          && canAccessWorkspace(ownerId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -993,7 +1099,7 @@ service cloud.firestore {
             'notes', 'updatedAt'
           ]);
 
-        allow delete: if isValidId(ownerId) && isValidId(orderId) && isOwner(ownerId);
+        allow delete: if isValidId(ownerId) && isValidId(orderId) && canAccessWorkspace(ownerId);
       }
     }
   }

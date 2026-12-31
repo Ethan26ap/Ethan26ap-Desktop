@@ -1,5 +1,12 @@
 import React, { useState } from 'react';
-import { KeyRound, Lock, Pencil, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react';
+import { History, KeyRound, Lock, Mail, Pencil, RefreshCw, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react';
+import {
+  clearAuthAuditLog,
+  getAuthAuditLog,
+  normalizeEmail,
+  normalizeUsername,
+  type AuthAuditEntry,
+} from '../lib/operatorAuth';
 import {
   deletePosUser,
   togglePosUserStatus,
@@ -19,6 +26,7 @@ import { FormField, inputClass, selectClass } from './FormPrimitives';
 
 interface UserManagementSheetProps {
   ownerId: string;
+  workspaceName?: string;
   hasProfile: boolean;
   users: PosUser[];
   activeUserId: string | null;
@@ -42,6 +50,7 @@ const PERMISSION_KEYS: { key: keyof ReturnType<typeof getDefaultPermissions>; la
 
 export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
   ownerId,
+  workspaceName,
   hasProfile,
   users,
   activeUserId,
@@ -55,6 +64,7 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
   const [editId, setEditId] = useState<string | null>(null);
   const [username, setUsername] = useState('');
   const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
   const [role, setRole] = useState<PosUserRole>('Cashier');
   const [phone, setPhone] = useState('');
   const [branch, setBranch] = useState('Kisenyi Main Counter');
@@ -63,11 +73,13 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [resetTarget, setResetTarget] = useState<PosUser | null>(null);
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [resetError, setResetError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [auditEntries, setAuditEntries] = useState<AuthAuditEntry[]>(() => getAuthAuditLog());
 
   const activeOwnerCount = users.filter((u) => u.role === 'Owner' && u.status === 'Active').length;
   const isLastActiveOwner = (u: PosUser) =>
@@ -77,18 +89,21 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
     setEditId(null);
     setUsername('');
     setFullName('');
+    setEmail('');
     setRole('Cashier');
     setPhone('');
     setBranch('Kisenyi Main Counter');
     setPin('');
     setPerms(getDefaultPermissions('Cashier'));
     setNotes('');
+    setFormError(null);
   };
 
   const startEdit = (u: PosUser) => {
     setEditId(u.id);
     setUsername(u.username);
     setFullName(u.fullName);
+    setEmail(u.email || '');
     setRole(u.role);
     setPhone(u.phone);
     setBranch(u.branch);
@@ -103,6 +118,7 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
       canManageUsers: u.canManageUsers,
     });
     setNotes(u.notes);
+    setFormError(null);
   };
 
   const handleRoleChange = (nextRole: PosUserRole) => {
@@ -112,9 +128,35 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fullName.trim() || !username.trim()) return;
+    setFormError(null);
+    const cleanUser = normalizeUsername(username);
+    const cleanEmail = normalizeEmail(email);
+    if (!fullName.trim() || !cleanUser) {
+      setFormError('Enter both a full name and a username (letters or numbers, no spaces).');
+      return;
+    }
+    const dupUser = users.find(
+      (u) => u.id !== editId && normalizeUsername(u.username) === cleanUser
+    );
+    if (dupUser) {
+      setFormError(`Username "@${cleanUser}" is already assigned to ${dupUser.fullName}.`);
+      return;
+    }
+    if (cleanEmail) {
+      if (!/^[^/\s]+@[^/\s]+\.[^/\s]+$/.test(cleanEmail)) {
+        setFormError('Enter a valid login email address (e.g. esther@yourshop.ug).');
+        return;
+      }
+      const dupEmail = users.find(
+        (u) => u.id !== editId && u.email && normalizeEmail(u.email) === cleanEmail
+      );
+      if (dupEmail) {
+        setFormError(`Email "${cleanEmail}" is already linked to ${dupEmail.fullName}.`);
+        return;
+      }
+    }
     if (!editId && pin.trim().length < 4) {
-      setNotice('Enter a 4–6 digit terminal PIN for the new operator.');
+      setFormError('Enter a 4–6 digit terminal PIN for the new operator.');
       return;
     }
     setSaving(true);
@@ -124,8 +166,11 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
         ownerId,
         hasProfile,
         {
-          username,
+          username: cleanUser,
           fullName,
+          email: cleanEmail,
+          previousEmail: existing?.email,
+          workspaceName,
           role,
           phone,
           branch,
@@ -138,9 +183,15 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
         editId || undefined
       );
       onUserSaved(result.user, Boolean(editId), result.createdProfile);
-      setNotice(editId ? `Updated ${result.user.fullName}.` : `Added ${result.user.fullName} (${result.user.role}).`);
+      setNotice(
+        editId
+          ? `Updated ${result.user.fullName}${result.user.email ? ` (linked to ${result.user.email})` : ''}.`
+          : `Added ${result.user.fullName} (${result.user.role}). They can now sign in with @${result.user.username} + PIN${result.user.email ? ` or ${result.user.email} + password` : ''}.`
+      );
       resetForm();
-      window.setTimeout(() => setNotice(null), 4000);
+      window.setTimeout(() => setNotice(null), 5000);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Could not save operator profile.');
     } finally {
       setSaving(false);
     }
@@ -215,6 +266,12 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
           )}
         </div>
 
+        {formError && (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+            {formError}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
           <FormField label="Full Name" required>
             <input
@@ -226,7 +283,7 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
               className={inputClass}
             />
           </FormField>
-          <FormField label="Username" required>
+          <FormField label="Username (for PIN sign-in)" required>
             <input
               type="text"
               required
@@ -234,6 +291,15 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
               onChange={(e) => setUsername(e.target.value)}
               placeholder="e.g. esther"
               className={`${inputClass} font-mono`}
+            />
+          </FormField>
+          <FormField label="Login Email (optional — Email & Password sign-in)">
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="e.g. esther@yourshop.ug"
+              className={inputClass}
             />
           </FormField>
           <FormField label="Role">
@@ -279,6 +345,9 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
             />
           </FormField>
         </div>
+        <p className="text-[11px] text-[#4E2B16] leading-relaxed">
+          Every operator can sign in on this terminal with <strong>@username + PIN</strong>. Add their <strong>Login Email</strong> to also let them sign in from any device using their own <strong>Email &amp; Password</strong> (or Google) account.
+        </p>
 
         {/* Permissions Checkboxes */}
         <div className="space-y-2 pt-2 border-t border-slate-100">
@@ -353,6 +422,21 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
                           {u.fullName} {isActive && <span className="text-emerald-700 font-normal">· Active at till</span>}
                         </div>
                         <div className="font-mono text-[11px] text-[#4E2B16]">@{u.username}</div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-emerald-800">
+                            <KeyRound className="w-2.5 h-2.5" />
+                            Username + PIN
+                          </span>
+                          {u.email && (
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-semibold text-amber-900"
+                              title={u.email}
+                            >
+                              <Mail className="w-2.5 h-2.5" />
+                              {u.email}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-4 font-medium whitespace-nowrap">
                         {roleEmoji(u.role)} {u.role}
@@ -380,7 +464,8 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
                             const updated = await togglePosUserStatus(
                               ownerId,
                               u,
-                              u.status === 'Active' ? 'Suspended' : 'Active'
+                              u.status === 'Active' ? 'Suspended' : 'Active',
+                              workspaceName
                             );
                             onUserSaved(updated, true, null);
                             setNotice(`${u.fullName} is now ${updated.status}.`);
@@ -433,7 +518,7 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
                                   <button
                                     type="button"
                                     onClick={async () => {
-                                      await deletePosUser(ownerId, u.id);
+                                      await deletePosUser(ownerId, u.id, u.email);
                                       onUserDeleted(u.id);
                                       setConfirmDeleteId(null);
                                       setNotice(`Removed user profile ${u.fullName}.`);
@@ -508,6 +593,9 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
                   {
                     username: resetTarget.username,
                     fullName: resetTarget.fullName,
+                    email: resetTarget.email,
+                    previousEmail: resetTarget.email,
+                    workspaceName,
                     role: resetTarget.role,
                     phone: resetTarget.phone,
                     branch: resetTarget.branch,
@@ -607,6 +695,91 @@ export const UserManagementSheet: React.FC<UserManagementSheetProps> = ({
           </form>
         </div>
       )}
+
+      {/* Recent Sign-In Activity (Device Audit Log) */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50/70">
+          <div className="flex items-center gap-2">
+            <History className="w-4 h-4 text-[#184C35]" />
+            <h2 className="font-display text-sm font-bold text-[#1C0E05]">
+              Recent Sign-In Activity (This Device)
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAuditEntries(getAuthAuditLog())}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-[#3E200F] cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              Refresh
+            </button>
+            {canManageUsers && auditEntries.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearAuthAuditLog();
+                  setAuditEntries([]);
+                }}
+                className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-rose-50 text-[11px] font-semibold text-rose-700 cursor-pointer"
+              >
+                Clear Log
+              </button>
+            )}
+          </div>
+        </div>
+        {auditEntries.length === 0 ? (
+          <div className="py-6 text-center text-xs text-[#4E2B16]">
+            No sign-in activity recorded on this device yet.
+          </div>
+        ) : (
+          <div className="overflow-x-auto max-h-64 overflow-y-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[#3E200F]">
+                <tr>
+                  <th className="py-2 px-4 font-semibold">Time</th>
+                  <th className="py-2 px-4 font-semibold">Actor</th>
+                  <th className="py-2 px-4 font-semibold">Method</th>
+                  <th className="py-2 px-4 font-semibold">Outcome</th>
+                  <th className="py-2 px-4 font-semibold">Detail</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {auditEntries.slice(0, 20).map((entry) => (
+                  <tr key={entry.id} className="hover:bg-slate-50/60">
+                    <td className="py-2 px-4 font-mono text-[11px] text-[#4E2B16] whitespace-nowrap">
+                      {new Date(entry.timestamp).toLocaleString()}
+                    </td>
+                    <td className="py-2 px-4 whitespace-nowrap">
+                      <span className="font-semibold text-[#1C0E05]">{entry.actor}</span>
+                      {entry.role && (
+                        <span className="ml-1.5 text-[11px] text-[#4E2B16]">({entry.role})</span>
+                      )}
+                    </td>
+                    <td className="py-2 px-4 font-mono text-[11px] uppercase text-[#3E200F] whitespace-nowrap">
+                      {entry.method === 'offline_pin' ? 'PIN (Offline)' : entry.method}
+                    </td>
+                    <td className="py-2 px-4 whitespace-nowrap">
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          entry.outcome === 'failed' || entry.outcome === 'locked'
+                            ? 'text-rose-700'
+                            : entry.outcome === 'sign_out'
+                              ? 'text-[#4E2B16]'
+                              : 'text-emerald-700'
+                        }`}
+                      >
+                        {entry.outcome.replace('_', ' ')}
+                      </span>
+                    </td>
+                    <td className="py-2 px-4 text-[#3E200F]">{entry.detail}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 };

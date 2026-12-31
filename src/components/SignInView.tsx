@@ -11,6 +11,7 @@ import {
   type LoginBusinessBranding,
 } from '../lib/authBranding';
 import type { OfflineAccountSummary } from '../lib/offlineAuth';
+import type { TerminalRoster } from '../lib/operatorAuth';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SignInModal } from './SignInModal';
 
@@ -32,6 +33,8 @@ interface SignInViewProps {
   rememberOffline?: boolean;
   onToggleRememberOffline?: (next: boolean) => void;
   onOfflinePinSignIn?: (email: string, pin: string) => Promise<void>;
+  onUsernamePinSignIn?: (username: string, pin: string) => Promise<void>;
+  terminalRoster?: TerminalRoster | null;
 }
 
 const FEATURES = [
@@ -42,9 +45,9 @@ const FEATURES = [
 ];
 
 const SIGN_IN_STEPS = [
-  "Enable macros ('Enable Content' in the yellow bar)",
-  'Click SIGN IN — the login window opens',
-  'Enter your username and password',
+  'Click SIGN IN to open the access window',
+  'Choose Email & Password (cloud sync) or Username & PIN (staff terminal)',
+  'Use your account credentials created in User Management',
 ];
 
 export const SignInView: React.FC<SignInViewProps> = ({
@@ -63,6 +66,8 @@ export const SignInView: React.FC<SignInViewProps> = ({
   rememberOffline = true,
   onToggleRememberOffline,
   onOfflinePinSignIn,
+  onUsernamePinSignIn,
+  terminalRoster = null,
 }) => {
   const [modalOpen, setModalOpen] = useState(false);
   const [exitNotice, setExitNotice] = useState(false);
@@ -291,7 +296,9 @@ export const SignInView: React.FC<SignInViewProps> = ({
                   ? offlineAccount
                     ? `Offline — ready for ${offlineAccount.email}`
                     : 'Offline — connect once to enable offline sign-in'
-                  : 'Not signed in'}
+                  : terminalRoster && terminalRoster.operators.some((o) => o.status === 'Active')
+                    ? `Not signed in · ${terminalRoster.operators.filter((o) => o.status === 'Active').length} staff operator(s) ready for Username & PIN`
+                    : 'Not signed in'}
               </span>
             </div>
           </div>
@@ -329,10 +336,10 @@ export const SignInView: React.FC<SignInViewProps> = ({
             <article className="bg-white border border-slate-200 overflow-hidden">
               <div className="h-1.5 bg-[#D49B1A]" />
               <div className="bg-[#EEF5F1] px-4 py-2.5 font-display text-sm font-bold text-[#184C35]">
-                Macros are disabled?
+                Email &amp; Password vs Username &amp; PIN?
               </div>
               <div className="px-4 py-3 text-xs text-[#3E200F] leading-relaxed">
-                Close the file, open File ▸ Options ▸ Trust Center ▸ Trust Center Settings ▸ Macro Settings, choose &apos;Disable all macros with notification&apos;, then reopen and click Enable Content.
+                Add a staff member&apos;s Login Email in User Management to give them full cloud access from any device with Email &amp; Password. On the shop counter, any operator can also switch instantly with their username and 4–6 digit PIN.
               </div>
             </article>
 
@@ -340,10 +347,10 @@ export const SignInView: React.FC<SignInViewProps> = ({
             <article className="bg-white border border-slate-200 overflow-hidden">
               <div className="h-1.5 bg-[#D49B1A]" />
               <div className="bg-[#EEF5F1] px-4 py-2.5 font-display text-sm font-bold text-[#184C35]">
-                Forgot your password?
+                Forgot your password or PIN?
               </div>
               <div className="px-4 py-3 text-xs text-[#3E200F] leading-relaxed">
-                Ask the system Administrator to reset it from the Users page. Passwords are never stored in readable form.
+                Use Forgot password for email accounts, or ask an Owner to reset your terminal PIN from User Management. PINs and passwords are never stored in readable form.
               </div>
             </article>
 
@@ -354,7 +361,7 @@ export const SignInView: React.FC<SignInViewProps> = ({
                 Locked out?
               </div>
               <div className="px-4 py-3 text-xs text-[#3E200F] leading-relaxed">
-                After three failed attempts the workbook closes to protect your data. Reopen the file and try again — every attempt is logged.
+                After 5 failed PIN attempts, terminal sign-in pauses for 15 minutes to protect your data. Every sign-in attempt is recorded in the User Management audit log.
               </div>
             </article>
 
@@ -405,6 +412,8 @@ export const SignInView: React.FC<SignInViewProps> = ({
         rememberOffline={rememberOffline}
         onToggleRememberOffline={onToggleRememberOffline}
         onOfflinePinSignIn={onOfflinePinSignIn}
+        onUsernamePinSignIn={onUsernamePinSignIn}
+        terminalRoster={terminalRoster}
       />
     </div>
   );

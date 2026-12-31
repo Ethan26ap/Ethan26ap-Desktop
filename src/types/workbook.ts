@@ -317,6 +317,7 @@ export interface PosUser {
   ownerId: string;
   username: string;
   fullName: string;
+  email?: string;
   role: PosUserRole;
   phone: string;
   branch: string;
@@ -332,6 +333,15 @@ export interface PosUser {
   notes: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
+}
+
+export interface WorkspaceMemberLink {
+  ownerId: string;
+  memberEmail: string;
+  posUserId: string;
+  role: PosUserRole;
+  status: 'Active' | 'Suspended';
+  workspaceName: string;
 }
 
 export type CustomerCreditStatus = 'Open' | 'Partial' | 'Paid' | 'Overdue';

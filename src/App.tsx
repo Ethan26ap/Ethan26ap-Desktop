@@ -64,6 +64,7 @@ import { AiAssistantChatWidget, type AutoOrderTrigger } from './components/AiAss
 import { OfflinePinModal } from './components/OfflinePinModal';
 import { DesktopLockScreen } from './components/DesktopLockScreen';
 import { OfflineWorkspaceView } from './components/OfflineWorkspaceView';
+import { TerminalLockScreen } from './components/TerminalLockScreen';
 import { WorkspaceHubSheet } from './components/WorkspaceHubSheet';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
@@ -77,6 +78,17 @@ import {
   type OfflineAccountSummary,
   type OfflineSessionUser,
 } from './lib/offlineAuth';
+import {
+  clearActiveOperatorId,
+  getTerminalRoster,
+  loadActiveOperatorId,
+  recordAuthAuditEvent,
+  saveActiveOperatorId,
+  syncTerminalRoster,
+  verifyOperatorUsernamePin,
+  type ActiveOperatorInfo,
+  type TerminalRoster,
+} from './lib/operatorAuth';
 import {
   auth,
   clearLastWorkspaceEmail,
@@ -104,6 +116,7 @@ import {
   createAccountEntry,
   deleteAccountEntry,
   deleteSaleWithStockSync,
+  resolveWorkspaceMembership,
   SAMPLE_EFRIS_RECEIPT_IDS,
   seedUgandanPosSetup,
 } from './lib/posService';
@@ -153,7 +166,13 @@ import {
   upsertOnlineOrder,
   deleteOnlineOrder,
 } from './lib/workbookService';
-import type { BusinessProfile, PosUser, SheetId, WorkbookData } from './types/workbook';
+import type {
+  BusinessProfile,
+  PosUser,
+  SheetId,
+  WorkbookData,
+  WorkspaceMemberLink,
+} from './types/workbook';
 
 const SHEET_LABELS: Record<SheetId, string> = {
   dashboard: 'Executive Overview',
@@ -295,6 +314,13 @@ function WorkbookApp() {
     getOfflineAccountSummary()
   );
   const [offlineSession, setOfflineSession] = useState<OfflineSessionUser | null>(null);
+  const [offlineOperator, setOfflineOperator] = useState<ActiveOperatorInfo | null>(null);
+  const [terminalRoster, setTerminalRoster] = useState<TerminalRoster | null>(() =>
+    getTerminalRoster()
+  );
+  const [linkedWorkspace, setLinkedWorkspace] = useState<WorkspaceMemberLink | null>(null);
+  const [membershipResolved, setMembershipResolved] = useState(false);
+  const [terminalLocked, setTerminalLocked] = useState(false);
   const [desktopLocked, setDesktopLocked] = useState(() => 'ledgerDesktop' in window);
   const [offlineSnapshot, setOfflineSnapshot] = useState<{
     savedAt: string;
@@ -422,22 +448,81 @@ function WorkbookApp() {
     []
   );
 
+  const workspaceOwnerId = linkedWorkspace?.ownerId || user?.uid || '';
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       if (currentUser) {
         setOfflineSession(null);
+        setOfflineOperator(null);
         setOfflineSnapshot(null);
         setOfflineAccount(getOfflineAccountSummary());
+        setMembershipResolved(false);
+      } else {
+        setLinkedWorkspace(null);
+        setMembershipResolved(true);
+        setTerminalLocked(false);
       }
       setAuthReady(true);
     });
     return unsub;
   }, []);
 
+  // Resolve whether this verified Email & Password / Google user is an invited member of another workspace.
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) {
+      setLinkedWorkspace(null);
+      setMembershipResolved(true);
+      return;
+    }
+    let cancelled = false;
+    setMembershipResolved(false);
+    void resolveWorkspaceMembership(user.email || '').then((link) => {
+      if (cancelled) return;
+      if (link && link.ownerId !== user.uid && link.status === 'Active') {
+        setLinkedWorkspace(link);
+        setActivePosUserId(link.posUserId);
+        saveActiveOperatorId(link.ownerId, link.posUserId);
+      } else {
+        setLinkedWorkspace(null);
+        const restored = loadActiveOperatorId(user.uid);
+        if (restored) setActivePosUserId(restored);
+      }
+      setMembershipResolved(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
+
+  // Keep local terminal roster synced for Username & PIN sign-in on this device.
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified || !membershipResolved || dataLoading) return;
+    if (!workspaceOwnerId) return;
+    if (workbook.posUsers.length === 0) return;
+    const synced = syncTerminalRoster(
+      workspaceOwnerId,
+      user.email || '',
+      user.displayName || 'Workspace Owner',
+      workbook.profile?.businessName || branding.businessName || DEFAULT_BUSINESS_NAME,
+      workbook.posUsers
+    );
+    if (synced) setTerminalRoster(synced);
+  }, [
+    authReady,
+    user,
+    membershipResolved,
+    dataLoading,
+    workspaceOwnerId,
+    workbook.posUsers,
+    workbook.profile?.businessName,
+    branding.businessName,
+  ]);
+
   // Debounced snapshot cache in IndexedDB so offline sign-in opens the latest workbook immediately.
   useEffect(() => {
-    if (!authReady || !user || !user.emailVerified || dataLoading) return;
+    if (!authReady || !user || !user.emailVerified || !membershipResolved || dataLoading || !workspaceOwnerId) return;
     const hasContent =
       Boolean(workbook.profile) ||
       workbook.sales.length > 0 ||
@@ -446,10 +531,10 @@ function WorkbookApp() {
       (workbook.onlineOrders || []).length > 0;
     if (!hasContent) return;
     const timer = window.setTimeout(() => {
-      void saveOfflineWorkbookSnapshot(user.uid, workbook);
+      void saveOfflineWorkbookSnapshot(workspaceOwnerId, workbook);
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [authReady, user, dataLoading, workbook]);
+  }, [authReady, user, membershipResolved, dataLoading, workspaceOwnerId, workbook]);
 
   const fetchAll = useCallback(
     async (uid: string) => {
@@ -476,7 +561,7 @@ function WorkbookApp() {
   );
 
   useEffect(() => {
-    if (!authReady || !user || !user.emailVerified) {
+    if (!authReady || !user || !user.emailVerified || !membershipResolved || !workspaceOwnerId) {
       setWorkbook(EMPTY_DATA);
       setSyncMeta(INITIAL_SYNC_META);
       setDataLoading(false);
@@ -486,7 +571,7 @@ function WorkbookApp() {
     setDataLoading(true);
     setBannerError(null);
     const unsub = subscribeWorkbook(
-      user.uid,
+      workspaceOwnerId,
       (nextData) => {
         setWorkbook(nextData);
         syncBrandingFromProfile(nextData.profile);
@@ -503,18 +588,18 @@ function WorkbookApp() {
     );
 
     return unsub;
-  }, [authReady, user, syncBrandingFromProfile]);
+  }, [authReady, user, membershipResolved, workspaceOwnerId, syncBrandingFromProfile]);
 
   const cleanedSampleEfrisRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!authReady || !user || !user.emailVerified || dataLoading || !isBrowserOnline()) return;
-    if (cleanedSampleEfrisRef.current === user.uid) return;
+    if (!authReady || !user || !user.emailVerified || !workspaceOwnerId || dataLoading || !isBrowserOnline()) return;
+    if (cleanedSampleEfrisRef.current === workspaceOwnerId) return;
     const hasSamples = workbook.posReceipts.some((r) =>
       (SAMPLE_EFRIS_RECEIPT_IDS as readonly string[]).includes(r.id)
     );
     if (!hasSamples) return;
-    cleanedSampleEfrisRef.current = user.uid;
-    void cleanupSampleEfrisReceipts(user.uid, workbook.posReceipts).then((removedIds) => {
+    cleanedSampleEfrisRef.current = workspaceOwnerId;
+    void cleanupSampleEfrisReceipts(workspaceOwnerId, workbook.posReceipts).then((removedIds) => {
       if (removedIds.length > 0) {
         const removedSet = new Set(removedIds);
         setWorkbook((prev) => ({
@@ -523,17 +608,17 @@ function WorkbookApp() {
         }));
       }
     });
-  }, [authReady, user, dataLoading, workbook.posReceipts]);
+  }, [authReady, user, workspaceOwnerId, dataLoading, workbook.posReceipts]);
 
   const autoSalaryRunningRef = useRef(false);
   const lastAutoSalarySigRef = useRef<string | null>(null);
   const autoSalaryUpdates = automationPlan.cashierSalaryUpdates;
   const autoSalarySig = useMemo(() => {
-    if (!user || autoSalaryUpdates.length === 0) return '';
-    return `${user.uid}|${autoSalaryUpdates
+    if (!user || !workspaceOwnerId || autoSalaryUpdates.length === 0) return '';
+    return `${workspaceOwnerId}|${autoSalaryUpdates
       .map((u) => `${u.id}:${u.action}:${u.amount}:${u.status}:${u.date}:${u.vendor}`)
       .join('|')}`;
-  }, [user, autoSalaryUpdates]);
+  }, [user, workspaceOwnerId, autoSalaryUpdates]);
 
   const [sentSalaryKeys, setSentSalaryKeys] = useState<Set<string>>(() => new Set());
   const [salaryWaModalOpen, setSalaryWaModalOpen] = useState(false);
@@ -543,14 +628,14 @@ function WorkbookApp() {
   const autoSalaryWaRunningRef = useRef(false);
 
   useEffect(() => {
-    if (!user) {
+    if (!user || !workspaceOwnerId) {
       setSentSalaryKeys(new Set());
       autoSalaryWaTriedRef.current.clear();
       justEffectedSalaryIdsRef.current.clear();
       return;
     }
-    setSentSalaryKeys(loadSentSalarySlipKeys(user.uid));
-  }, [user]);
+    setSentSalaryKeys(loadSentSalarySlipKeys(workspaceOwnerId));
+  }, [user, workspaceOwnerId]);
 
   const cashierRecipients = useMemo(
     () => resolveCashierRecipients(workbook),
@@ -571,24 +656,24 @@ function WorkbookApp() {
 
   const handleMarkSalarySent = useCallback(
     (slipKey: string) => {
-      if (!user) return;
-      const updated = markSalarySlipSent(user.uid, slipKey);
+      if (!user || !workspaceOwnerId) return;
+      const updated = markSalarySlipSent(workspaceOwnerId, slipKey);
       setSentSalaryKeys(updated);
     },
-    [user]
+    [user, workspaceOwnerId]
   );
 
   const handleMarkAllSalariesSent = useCallback(
     (slipKeys: string[]) => {
-      if (!user) return;
-      let latest = loadSentSalarySlipKeys(user.uid);
+      if (!user || !workspaceOwnerId) return;
+      let latest = loadSentSalarySlipKeys(workspaceOwnerId);
       for (const k of slipKeys) {
-        latest = markSalarySlipSent(user.uid, k);
+        latest = markSalarySlipSent(workspaceOwnerId, k);
       }
       setSentSalaryKeys(latest);
       setSalaryWaModalOpen(false);
     },
-    [user]
+    [user, workspaceOwnerId]
   );
 
   useEffect(() => {
@@ -631,7 +716,7 @@ function WorkbookApp() {
         .filter((u) => u.status === 'Paid' && u.amount > 0)
         .map((u) => u.id);
       void runLedgerAutomation(
-        user.uid,
+        workspaceOwnerId,
         Boolean(workbook.profile),
         workbook,
         automationPlan,
@@ -681,7 +766,7 @@ function WorkbookApp() {
   const chronoRefSig = useMemo(() => {
     if (!user || chronoPlan.totalChanges === 0) return '';
     return [
-      user.uid,
+      workspaceOwnerId,
       ...chronoPlan.expenseUpdates.map((u) => `E:${u.id}:${u.newRefNo}`),
       ...chronoPlan.inventoryUpdates.map((u) => `I:${u.id}:${u.newSku}`),
       ...chronoPlan.purchaseUpdates.map((u) => `P:${u.id}:${u.newPurchaseNo}:${u.newSku || ''}`),
@@ -730,7 +815,7 @@ function WorkbookApp() {
       chronoRefRunningRef.current = true;
       lastChronoRefSigRef.current = chronoRefSig;
       void runLedgerAutomation(
-        user.uid,
+        workspaceOwnerId,
         Boolean(workbook.profile),
         workbook,
         automationPlan,
@@ -863,7 +948,7 @@ function WorkbookApp() {
           if (!apiConfigured) break;
 
           if (slipAllOk && slipSent > 0) {
-            const updated = markSalarySlipSent(user.uid, slipKey);
+            const updated = markSalarySlipSent(workspaceOwnerId, slipKey);
             setSentSalaryKeys(updated);
             justEffectedSalaryIdsRef.current.delete(slip.id);
           }
@@ -919,9 +1004,10 @@ function WorkbookApp() {
 
   const handleGoogleSignIn = async () => {
     setDesktopLocked(false);
+    setTerminalLocked(false);
     if (!isBrowserOnline()) {
       setAuthError(
-        'Google sign-in requires an internet connection. Sign in offline with your saved password or Offline Unlock PIN.'
+        'Google sign-in requires an internet connection. Sign in offline with your saved password, Offline Unlock PIN, or staff Username & PIN.'
       );
       return;
     }
@@ -930,12 +1016,54 @@ function WorkbookApp() {
     setAuthNotice(null);
     try {
       const result = await connectGoogleWorkspace();
+      recordAuthAuditEvent({
+        actor: result.user.displayName || result.user.email || 'Google User',
+        method: 'google',
+        outcome: 'success',
+        detail: `Signed in via Google (${result.user.email || 'no email'}).`,
+      });
       if (rememberOffline) {
         const summary = saveOfflineGoogleAccount(result.user);
         setOfflineAccount(summary);
       }
     } catch (err) {
+      recordAuthAuditEvent({
+        actor: 'Google User',
+        method: 'google',
+        outcome: 'failed',
+        detail: formatAuthError(err),
+      });
       setAuthError(formatAuthError(err));
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleUsernamePinSignIn = async (username: string, pin: string) => {
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthNotice(null);
+    try {
+      const res = await verifyOperatorUsernamePin(username, pin);
+      if (!res.ok) {
+        setAuthError(res.message);
+        return;
+      }
+      const snap = await loadOfflineWorkbookSnapshot(res.operator.ownerId);
+      setOfflineSnapshot(snap);
+      setOfflineOperator(res.operator);
+      setOfflineSession({
+        uid: res.operator.ownerId,
+        email: res.operator.email || res.ownerEmail || `${res.operator.username}@terminal`,
+        displayName: res.operator.fullName,
+        emailVerified: true,
+        authMethod: 'password',
+        unlockedAt: new Date().toISOString(),
+      });
+      saveActiveOperatorId(res.operator.ownerId, res.operator.id);
+      if (snap?.data?.profile) {
+        syncBrandingFromProfile(snap.data.profile);
+      }
     } finally {
       setAuthLoading(false);
     }
@@ -951,6 +1079,7 @@ function WorkbookApp() {
         setAuthError(check.message);
         return;
       }
+      setOfflineOperator(null);
       await openOfflineSession(check.session);
     } finally {
       setAuthLoading(false);
@@ -959,6 +1088,7 @@ function WorkbookApp() {
 
   const handleEmailSignIn = async (email: string, password: string) => {
     setDesktopLocked(false);
+    setTerminalLocked(false);
     setAuthLoading(true);
     setAuthError(null);
     setAuthNotice(null);
@@ -966,13 +1096,26 @@ function WorkbookApp() {
       if (!isBrowserOnline()) {
         const check = await verifyOfflineSignIn(email, password, 'password');
         if (!check.ok) {
+          recordAuthAuditEvent({
+            actor: email,
+            method: 'email',
+            outcome: 'failed',
+            detail: check.message,
+          });
           setAuthError(check.message);
           return;
         }
+        setOfflineOperator(null);
         await openOfflineSession(check.session);
         return;
       }
       const cred = await signInWithEmailAndPassword(auth, email, password);
+      recordAuthAuditEvent({
+        actor: cred.user.displayName || cred.user.email || email,
+        method: 'email',
+        outcome: 'success',
+        detail: `Signed in via Email & Password (${cred.user.email || email}).`,
+      });
       if (rememberOffline) {
         const summary = await saveOfflinePasswordVerifier(cred.user, password);
         if (summary) setOfflineAccount(summary);
@@ -985,13 +1128,21 @@ function WorkbookApp() {
       if (code === 'auth/network-request-failed') {
         const check = await verifyOfflineSignIn(email, password, 'password');
         if (check.ok) {
+          setOfflineOperator(null);
           await openOfflineSession(check.session);
           return;
         }
         setAuthError(check.message);
         return;
       }
-      setAuthError(formatAuthError(err));
+      const msg = formatAuthError(err);
+      recordAuthAuditEvent({
+        actor: email,
+        method: 'email',
+        outcome: 'failed',
+        detail: msg,
+      });
+      setAuthError(msg);
     } finally {
       setAuthLoading(false);
     }
@@ -999,6 +1150,7 @@ function WorkbookApp() {
 
   const handleEmailSignUp = async (fullName: string, email: string, password: string) => {
     setDesktopLocked(false);
+    setTerminalLocked(false);
     setAuthLoading(true);
     setAuthError(null);
     setAuthNotice(null);
@@ -1052,7 +1204,20 @@ function WorkbookApp() {
 
   const endSession = async () => {
     if ('ledgerDesktop' in window && !isBrowserOnline()) return;
+    if (user) {
+      recordAuthAuditEvent({
+        actor: activePosUser?.fullName || user.displayName || user.email || 'User',
+        username: activePosUser?.username,
+        role: activePosUser?.role || 'Owner',
+        method: 'system',
+        outcome: 'sign_out',
+        detail: 'Signed out of workspace session.',
+      });
+    }
     setDesktopLocked(false);
+    setTerminalLocked(false);
+    setLinkedWorkspace(null);
+    clearActiveOperatorId();
     clearWorkspaceAccessToken();
     clearLastWorkspaceEmail();
     await signOut(auth);
@@ -1062,17 +1227,24 @@ function WorkbookApp() {
   };
 
   const handleSaveProfile = async (input: Partial<BusinessProfile>) => {
-    if (!user) return;
-    const saved = await saveBusinessProfile(user.uid, Boolean(workbook.profile), input);
+    if (!user || !workspaceOwnerId) return;
+    if (linkedWorkspace) {
+      throw new Error('Only the primary workspace owner can update the Business Profile settings.');
+    }
+    const saved = await saveBusinessProfile(workspaceOwnerId, Boolean(workbook.profile), input);
     setWorkbook((prev) => ({ ...prev, profile: saved }));
     syncBrandingFromProfile(saved);
   };
 
   const handleLoadSample = async () => {
-    if (!user) return;
+    if (!user || !workspaceOwnerId) return;
+    if (linkedWorkspace) {
+      setBannerError('Only the primary workspace owner can load sample data into this workspace.');
+      return;
+    }
     setLoadingSample(true);
     try {
-      const sample = await loadSampleWorkbookData(user.uid, Boolean(workbook.profile));
+      const sample = await loadSampleWorkbookData(workspaceOwnerId, Boolean(workbook.profile));
       setWorkbook(sample);
     } finally {
       setLoadingSample(false);
@@ -1135,12 +1307,12 @@ function WorkbookApp() {
   };
 
   const handleRunAutomation = async (selectedKinds: Set<AutomationTaskKind>) => {
-    if (!user) return;
+    if (!user || !workspaceOwnerId) return;
     setAutomationRunning(true);
     setBannerError(null);
     try {
       const { appliedCount, summary } = await runLedgerAutomation(
-        user.uid,
+        workspaceOwnerId,
         Boolean(workbook.profile),
         workbook,
         automationPlan,
@@ -1161,14 +1333,14 @@ function WorkbookApp() {
   };
 
   const handleSeedPosSample = async () => {
-    if (!user) return;
+    if (!user || !workspaceOwnerId) return;
     setSeedingPos(true);
     setBannerError(null);
     try {
       const ownerName = user.displayName || workbook.profile?.businessName || 'Samuel Mukasa';
       const sellerTin = workbook.profile?.taxId || 'TIN-1018492034';
       const { users, entries, receipts, createdProfile } = await seedUgandanPosSetup(
-        user.uid,
+        workspaceOwnerId,
         Boolean(workbook.profile),
         ownerName,
         sellerTin
@@ -1219,12 +1391,29 @@ function WorkbookApp() {
     setPinChecking(true);
     setPinError(null);
     try {
-      const candidateHash = await hashPosPin(user.uid, pinInput.trim());
+      const candidateHash = await hashPosPin(workspaceOwnerId, pinInput.trim());
       if (candidateHash !== target.pinHash) {
+        recordAuthAuditEvent({
+          actor: target.fullName,
+          username: target.username,
+          role: target.role,
+          method: 'pin',
+          outcome: 'failed',
+          detail: 'Failed operator switch PIN attempt.',
+        });
         setPinError('Incorrect PIN. Please try again.');
         return;
       }
       setActivePosUserId(target.id);
+      saveActiveOperatorId(workspaceOwnerId, target.id);
+      recordAuthAuditEvent({
+        actor: target.fullName,
+        username: target.username,
+        role: target.role,
+        method: 'pin',
+        outcome: 'switched',
+        detail: `Switched active terminal operator to @${target.username}.`,
+      });
       setPinModalOpen(false);
       setPinInput('');
     } finally {
@@ -1232,7 +1421,7 @@ function WorkbookApp() {
     }
   };
 
-  if (!authReady) {
+  if (!authReady || (user && user.emailVerified && !membershipResolved)) {
     return (
       <div className="min-h-screen bg-[#F4F6F9] flex items-center justify-center">
         <div className="text-sm text-[#4E2B16]">Loading workbook...</div>
@@ -1250,11 +1439,61 @@ function WorkbookApp() {
     );
   }
 
+  if (user && user.emailVerified && terminalLocked) {
+    return (
+      <TerminalLockScreen
+        businessName={workbook.profile?.businessName || branding.businessName || DEFAULT_BUSINESS_NAME}
+        signedInEmail={user.email || ''}
+        operators={workbook.posUsers}
+        onUnlockWithPin={async (uname, pin) => {
+          const res = await verifyOperatorUsernamePin(uname, pin, {
+            ownerId: workspaceOwnerId,
+            ownerEmail: user.email || '',
+            ownerDisplayName: user.displayName || 'Workspace Owner',
+            posUsers: workbook.posUsers,
+          });
+          if (!res.ok) return res.message;
+          setActivePosUserId(res.operator.id);
+          saveActiveOperatorId(workspaceOwnerId, res.operator.id);
+          setTerminalLocked(false);
+          return null;
+        }}
+        onSwitchWithEmailPassword={async (email, password) => {
+          if (!isBrowserOnline()) {
+            return 'Internet connection is required to switch Email & Password accounts.';
+          }
+          try {
+            const cred = await signInWithEmailAndPassword(auth, email, password);
+            recordAuthAuditEvent({
+              actor: cred.user.displayName || cred.user.email || email,
+              method: 'email',
+              outcome: 'switched',
+              detail: `Switched cloud account to ${cred.user.email || email}.`,
+            });
+            setTerminalLocked(false);
+            return null;
+          } catch (err) {
+            const msg = formatAuthError(err);
+            recordAuthAuditEvent({
+              actor: email,
+              method: 'email',
+              outcome: 'failed',
+              detail: msg,
+            });
+            return msg;
+          }
+        }}
+        onSignOut={endSession}
+      />
+    );
+  }
+
   if (!user) {
     if (offlineSession) {
       return (
         <OfflineWorkspaceView
           session={offlineSession}
+          activeOperator={offlineOperator}
           workbook={offlineSnapshot?.data || EMPTY_DATA}
           snapshotSavedAt={offlineSnapshot?.savedAt || null}
           orderFormUrl={orderFormUrl}
@@ -1262,6 +1501,7 @@ function WorkbookApp() {
           isOnline={isOnline}
           onSignInOnline={() => {
             setOfflineSession(null);
+            setOfflineOperator(null);
             setOfflineSnapshot(null);
             setAuthError(null);
             setAuthNotice(
@@ -1272,6 +1512,7 @@ function WorkbookApp() {
           }}
           onLockOffline={() => {
             setOfflineSession(null);
+            setOfflineOperator(null);
             setOfflineSnapshot(null);
           }}
         />
@@ -1301,6 +1542,8 @@ function WorkbookApp() {
           rememberOffline={rememberOffline}
           onToggleRememberOffline={setRememberOffline}
           onOfflinePinSignIn={handleOfflinePinSignIn}
+          onUsernamePinSignIn={handleUsernamePinSignIn}
+          terminalRoster={terminalRoster}
         />
         <ChangePasswordModal
           open={changePasswordOpen}
@@ -1440,6 +1683,30 @@ function WorkbookApp() {
         onOpenAutomation={handleOpenAutomation}
         userEmail={user.email}
         userName={user.displayName}
+        activeOperator={
+          activePosUser
+            ? {
+                fullName: activePosUser.fullName,
+                username: activePosUser.username,
+                role: activePosUser.role,
+              }
+            : null
+        }
+        onLockSwitchUser={
+          workbook.posUsers.some((u) => u.status === 'Active')
+            ? () => {
+                recordAuthAuditEvent({
+                  actor: activePosUser?.fullName || user.displayName || user.email || 'User',
+                  username: activePosUser?.username,
+                  role: activePosUser?.role || 'Owner',
+                  method: 'system',
+                  outcome: 'switched',
+                  detail: 'Locked terminal to switch user.',
+                });
+                setTerminalLocked(true);
+              }
+            : undefined
+        }
         onOpenChangePassword={() => {
           setChangePasswordEmail(user.email || '');
           setChangePasswordOpen(true);
@@ -1524,7 +1791,7 @@ function WorkbookApp() {
             </button>
             <button
               type="button"
-              onClick={() => void fetchAll(user.uid)}
+              onClick={() => void fetchAll(workspaceOwnerId)}
               disabled={dataLoading}
               title="Refresh workbook data"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-orange-200/80 bg-white text-xs font-medium text-[#7C2D12] hover:bg-orange-50 hover:border-orange-300 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
@@ -1588,7 +1855,7 @@ function WorkbookApp() {
               </div>
               <button
                 type="button"
-                onClick={() => void fetchAll(user.uid)}
+                onClick={() => void fetchAll(workspaceOwnerId)}
                 disabled={dataLoading}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-900 hover:bg-amber-800 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -1683,7 +1950,7 @@ function WorkbookApp() {
 
               {activeSheet === 'pos' && (
                 <PosTerminalSheet
-                  ownerId={user.uid}
+                  ownerId={workspaceOwnerId}
                   hasProfile={Boolean(workbook.profile)}
                   profile={workbook.profile}
                   inventory={workbook.inventory}
@@ -1759,7 +2026,7 @@ function WorkbookApp() {
 
               {activeSheet === 'efris' && (
                 <EfrisMoMoSheet
-                  ownerId={user.uid}
+                  ownerId={workspaceOwnerId}
                   profile={workbook.profile}
                   receipts={workbook.posReceipts}
                   inventory={workbook.inventory}
@@ -1808,7 +2075,7 @@ function WorkbookApp() {
 
               {activeSheet === 'accounts' && (
                 <AccountsSheet
-                  ownerId={user.uid}
+                  ownerId={workspaceOwnerId}
                   hasProfile={Boolean(workbook.profile)}
                   entries={workbook.posAccounts}
                   currency={currency}
@@ -1837,7 +2104,7 @@ function WorkbookApp() {
 
               {activeSheet === 'credit' && (
                 <CreditLedgerSheet
-                  ownerId={user.uid}
+                  ownerId={workspaceOwnerId}
                   hasProfile={Boolean(workbook.profile)}
                   profile={workbook.profile}
                   credits={workbook.customerCredits}
@@ -1871,13 +2138,15 @@ function WorkbookApp() {
 
               {activeSheet === 'users' && (
                 <UserManagementSheet
-                  ownerId={user.uid}
+                  ownerId={workspaceOwnerId}
+                  workspaceName={businessName}
                   hasProfile={Boolean(workbook.profile)}
                   users={workbook.posUsers}
                   activeUserId={activePosUser?.id || null}
-                  canManageUsers={activePosUser ? activePosUser.canManageUsers || activePosUser.role === 'Owner' : true}
+                  canManageUsers={activePosUser ? activePosUser.canManageUsers || activePosUser.role === 'Owner' : !linkedWorkspace}
                   onSelectActiveUser={(selected) => {
                     setActivePosUserId(selected.id);
+                    saveActiveOperatorId(workspaceOwnerId, selected.id);
                   }}
                   onUserSaved={(saved, _isEdit, createdProfile) => {
                     setWorkbook((prev) => ({
@@ -1915,7 +2184,7 @@ function WorkbookApp() {
                   posReceipts={workbook.posReceipts}
                   onSave={async (input, editId) => {
                     const { record, createdProfile } = await upsertSale(
-                      user.uid,
+                      workspaceOwnerId,
                       Boolean(workbook.profile),
                       input,
                       editId
@@ -1930,7 +2199,7 @@ function WorkbookApp() {
                   onDelete={async (id) => {
                     const targetSale = workbook.sales.find((r) => r.id === id);
                     if (!targetSale) {
-                      await deleteSheetRow(user.uid, 'sales', id);
+                      await deleteSheetRow(workspaceOwnerId, 'sales', id);
                       setWorkbook((prev) => ({ ...prev, sales: prev.sales.filter((r) => r.id !== id) }));
                       return 'Sale deleted — Stock Left recalculated automatically.';
                     }
@@ -1948,7 +2217,7 @@ function WorkbookApp() {
                       restoredItems,
                       isPosLinked,
                     } = await deleteSaleWithStockSync(
-                      user.uid,
+                      workspaceOwnerId,
                       targetSale,
                       workbook.posReceipts,
                       workbook.inventory,
@@ -2005,7 +2274,7 @@ function WorkbookApp() {
                       suppliers: nextSuppliers,
                       createdProfile,
                     } = await upsertPurchase(
-                      user.uid,
+                      workspaceOwnerId,
                       Boolean(workbook.profile),
                       input,
                       workbook.inventory,
@@ -2025,7 +2294,7 @@ function WorkbookApp() {
                   }}
                   onDelete={async (purchase) => {
                     const updatedInventory = await deletePurchase(
-                      user.uid,
+                      workspaceOwnerId,
                       purchase,
                       workbook.inventory
                     );
@@ -2049,7 +2318,7 @@ function WorkbookApp() {
                   onOpenSalaryWhatsApp={() => setSalaryWaModalOpen(true)}
                   onSave={async (input, editId) => {
                     const { record, createdProfile } = await upsertExpense(
-                      user.uid,
+                      workspaceOwnerId,
                       Boolean(workbook.profile),
                       input,
                       editId
@@ -2061,7 +2330,7 @@ function WorkbookApp() {
                     }));
                   }}
                   onDelete={async (id) => {
-                    await deleteSheetRow(user.uid, 'expenses', id);
+                    await deleteSheetRow(workspaceOwnerId, 'expenses', id);
                     setWorkbook((prev) => ({
                       ...prev,
                       expenses: prev.expenses.filter((r) => r.id !== id),
@@ -2092,7 +2361,7 @@ function WorkbookApp() {
                   onSyncFromPurchases={async (targetItemIds) => {
                     const { updatedInventory, syncedCount, changes } =
                       await syncInventoryStockToPurchases(
-                        user.uid,
+                        workspaceOwnerId,
                         workbook.inventory,
                         workbook.purchases,
                         targetItemIds
@@ -2113,7 +2382,7 @@ function WorkbookApp() {
                   onAdjustStock={async (item, newStockedQty, newPurchasedQty, syncPurchases) => {
                     const { updatedItem, updatedPurchases, purchaseAdjusted } =
                       await adjustInventoryStockLevels(
-                        user.uid,
+                        workspaceOwnerId,
                         item,
                         newStockedQty,
                         newPurchasedQty,
@@ -2136,7 +2405,7 @@ function WorkbookApp() {
                       const prevItem = workbook.inventory.find((r) => r.id === editId);
                       if (prevItem) {
                         const synced = await updateInventoryAndSyncLinks(
-                          user.uid,
+                          workspaceOwnerId,
                           editId,
                           input,
                           prevItem,
@@ -2161,7 +2430,7 @@ function WorkbookApp() {
                       createdProfile,
                       suppliers: nextSuppliers,
                     } = await upsertInventory(
-                      user.uid,
+                      workspaceOwnerId,
                       Boolean(workbook.profile),
                       input,
                       editId,
@@ -2176,7 +2445,7 @@ function WorkbookApp() {
                   }}
                   onDelete={async (id) => {
                     const updated = await deleteInventoryAndRenumber(
-                      user.uid,
+                      workspaceOwnerId,
                       id,
                       workbook.inventory,
                       workbook.purchases
@@ -2200,7 +2469,7 @@ function WorkbookApp() {
                       const prevCust = workbook.customers.find((r) => r.id === editId);
                       if (prevCust) {
                         const synced = await updateCustomerAndSyncLinks(
-                          user.uid,
+                          workspaceOwnerId,
                           editId,
                           input,
                           prevCust,
@@ -2221,7 +2490,7 @@ function WorkbookApp() {
                       }
                     }
                     const { record, createdProfile } = await upsertCustomer(
-                      user.uid,
+                      workspaceOwnerId,
                       Boolean(workbook.profile),
                       input,
                       editId
@@ -2233,7 +2502,7 @@ function WorkbookApp() {
                     }));
                   }}
                   onDelete={async (id) => {
-                    await deleteSheetRow(user.uid, 'customers', id);
+                    await deleteSheetRow(workspaceOwnerId, 'customers', id);
                     setWorkbook((prev) => ({
                       ...prev,
                       customers: prev.customers.filter((r) => r.id !== id),
@@ -2253,7 +2522,7 @@ function WorkbookApp() {
                       const prevSup = (workbook.suppliers || []).find((r) => r.id === editId);
                       if (prevSup) {
                         const synced = await updateSupplierAndSyncLinks(
-                          user.uid,
+                          workspaceOwnerId,
                           editId,
                           input,
                           prevSup,
@@ -2272,7 +2541,7 @@ function WorkbookApp() {
                       }
                     }
                     const { record, createdProfile } = await upsertSupplier(
-                      user.uid,
+                      workspaceOwnerId,
                       Boolean(workbook.profile),
                       input,
                       editId
@@ -2284,7 +2553,7 @@ function WorkbookApp() {
                     }));
                   }}
                   onDelete={async (id) => {
-                    await deleteSheetRow(user.uid, 'suppliers', id);
+                    await deleteSheetRow(workspaceOwnerId, 'suppliers', id);
                     setWorkbook((prev) => ({
                       ...prev,
                       suppliers: (prev.suppliers || []).filter((r) => r.id !== id),
@@ -2292,7 +2561,7 @@ function WorkbookApp() {
                   }}
                   onSyncFromEntries={async () => {
                     const result = await syncSuppliersFromEntries(
-                      user.uid,
+                      workspaceOwnerId,
                       Boolean(workbook.profile),
                       workbook.suppliers || [],
                       workbook.purchases,
@@ -2314,7 +2583,7 @@ function WorkbookApp() {
                   currency={currency}
                   onSave={async (input, editId) => {
                     const { record, createdProfile } = await upsertStaff(
-                      user.uid,
+                      workspaceOwnerId,
                       Boolean(workbook.profile),
                       input,
                       editId
@@ -2326,7 +2595,7 @@ function WorkbookApp() {
                     }));
                   }}
                   onDelete={async (id) => {
-                    await deleteSheetRow(user.uid, 'staff', id);
+                    await deleteSheetRow(workspaceOwnerId, 'staff', id);
                     setWorkbook((prev) => ({ ...prev, staff: prev.staff.filter((r) => r.id !== id) }));
                   }}
                 />
@@ -2343,7 +2612,7 @@ function WorkbookApp() {
                   businessEmail={workbook.profile?.email || user.email || ''}
                   onSave={async (input, editId) => {
                     const { record, createdProfile } = await upsertOnlineOrder(
-                      user.uid,
+                      workspaceOwnerId,
                       Boolean(workbook.profile),
                       input,
                       editId
@@ -2371,7 +2640,7 @@ function WorkbookApp() {
                     }
                   }}
                   onDelete={async (id) => {
-                    await deleteOnlineOrder(user.uid, id);
+                    await deleteOnlineOrder(workspaceOwnerId, id);
                     setWorkbook((prev) => ({
                       ...prev,
                       onlineOrders: (prev.onlineOrders || []).filter((o) => o.id !== id),
@@ -2393,7 +2662,7 @@ function WorkbookApp() {
                               order.paymentMethod === 'Airtel Money'
                             ? 'Mobile Money'
                             : 'Cash';
-                    const saleRes = await upsertSale(user.uid, Boolean(workbook.profile), {
+                    const saleRes = await upsertSale(workspaceOwnerId, Boolean(workbook.profile), {
                       invoiceNo,
                       date: todayISO(),
                       customerName: order.customerName,
@@ -2409,7 +2678,7 @@ function WorkbookApp() {
                       }`,
                     });
                     const orderRes = await upsertOnlineOrder(
-                      user.uid,
+                      workspaceOwnerId,
                       true,
                       {
                         orderNo: order.orderNo,
@@ -2450,7 +2719,7 @@ function WorkbookApp() {
                   data={workbook}
                   onImportOnlineOrder={async (draft) => {
                     const { record, createdProfile } = await upsertOnlineOrder(
-                      user.uid,
+                      workspaceOwnerId,
                       Boolean(workbook.profile),
                       draft
                     );
@@ -2472,7 +2741,7 @@ function WorkbookApp() {
 
               {activeSheet === 'profile' && (
                 <BusinessProfileSheet
-                  ownerId={user.uid}
+                  ownerId={workspaceOwnerId}
                   profile={workbook.profile}
                   welcomeMessage={branding.welcomeMessage}
                   onChangeWelcomeMessage={handleUpdateWelcomeMessage}
@@ -2542,7 +2811,7 @@ function WorkbookApp() {
         onExportExcel={() => void handleExportExcel()}
         onOpenAutomation={handleOpenAutomation}
         onSaveOpeningCash={async (balance, date) => {
-          const base = workbook.profile || buildDefaultProfile(user.uid, user.displayName, user.email);
+          const base = workbook.profile || buildDefaultProfile(workspaceOwnerId, user.displayName, user.email);
           await handleSaveProfile({
             ...base,
             openingCashBalance: balance,
@@ -2550,7 +2819,7 @@ function WorkbookApp() {
           });
         }}
         onAddCapitalInjection={async (input) => {
-          const result = await createAccountEntry(user.uid, Boolean(workbook.profile), {
+          const result = await createAccountEntry(workspaceOwnerId, Boolean(workbook.profile), {
             refNo: input.refNo,
             date: input.date,
             account: input.account,
@@ -2569,7 +2838,7 @@ function WorkbookApp() {
           }));
         }}
         onDeleteCapitalInjection={async (id) => {
-          await deleteAccountEntry(user.uid, id);
+          await deleteAccountEntry(workspaceOwnerId, id);
           setWorkbook((prev) => ({
             ...prev,
             posAccounts: prev.posAccounts.filter((e) => e.id !== id),

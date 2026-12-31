@@ -12,6 +12,7 @@ import { generateAndDownloadExcelWorkbook } from '../lib/excelExport';
 import { formatCompactMoney, formatMoney } from '../lib/formatters';
 import { computeLedgerAudit } from '../lib/ledgerAnalytics';
 import type { OfflineSessionUser } from '../lib/offlineAuth';
+import type { ActiveOperatorInfo } from '../lib/operatorAuth';
 import type { SheetId, WorkbookData } from '../types/workbook';
 import { AiAssistantChatWidget } from './AiAssistantChatWidget';
 import { CustomersSheet } from './CustomersSheet';
@@ -29,6 +30,7 @@ import { Sidebar } from './Sidebar';
 
 interface OfflineWorkspaceViewProps {
   session: OfflineSessionUser;
+  activeOperator?: ActiveOperatorInfo | null;
   workbook: WorkbookData;
   snapshotSavedAt: string | null;
   orderFormUrl: string;
@@ -53,6 +55,7 @@ const OFFLINE_TABS: SheetId[] = [
 
 export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
   session,
+  activeOperator = null,
   workbook,
   snapshotSavedAt,
   orderFormUrl,
@@ -112,10 +115,34 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
     );
   };
 
+  const allowedOfflineTabs = useMemo(() => {
+    if (!activeOperator || activeOperator.role === 'Owner' || activeOperator.role === 'Manager') {
+      return OFFLINE_TABS;
+    }
+    return OFFLINE_TABS.filter((tab) => {
+      if (tab === 'analytics' || tab === 'audit' || tab === 'expenses') {
+        return activeOperator.canViewAccounts;
+      }
+      if (tab === 'inventory' || tab === 'operations') {
+        return activeOperator.canManageStock || activeOperator.canSell;
+      }
+      if (tab === 'sales' || tab === 'posSummary' || tab === 'customers' || tab === 'onlineOrders') {
+        return activeOperator.canSell || activeOperator.canViewAccounts;
+      }
+      return true;
+    });
+  }, [activeOperator]);
+
   const handleSelectSheet = (sheet: SheetId) => {
     if (!OFFLINE_TABS.includes(sheet)) {
       setNotice(
         'This tab requires an online sign-in session. Showing your cached offline workbook sheets.'
+      );
+      return;
+    }
+    if (!allowedOfflineTabs.includes(sheet)) {
+      setNotice(
+        `Access restricted for role "${activeOperator?.role}". Contact an Owner for permission.`
       );
       return;
     }
@@ -169,7 +196,17 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
             setNotice('Connect to the internet and sign in online to run automated ledger fixes.')
           }
           userEmail={session.email}
-          userName={session.displayName}
+          userName={activeOperator?.fullName || session.displayName}
+          activeOperator={
+            activeOperator
+              ? {
+                  fullName: activeOperator.fullName,
+                  username: activeOperator.username,
+                  role: activeOperator.role,
+                }
+              : null
+          }
+          onLockSwitchUser={onLockOffline}
           onOpenChangePassword={() =>
             setNotice('Connect to the internet and sign in online to change your password.')
           }
@@ -237,10 +274,19 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
               <div className="flex items-start gap-2.5">
                 <WifiOff className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                 <div>
-                  <strong>Offline sign-in session</strong> for{' '}
-                  <span className="font-mono">{session.email}</span> · Cached snapshot: {savedLabel}.{' '}
+                  <strong>
+                    {activeOperator
+                      ? `Staff PIN session · ${activeOperator.fullName} (@${activeOperator.username} · ${activeOperator.role})`
+                      : 'Offline sign-in session'}
+                  </strong>{' '}
+                  {!activeOperator && (
+                    <>
+                      for <span className="font-mono">{session.email}</span>
+                    </>
+                  )}{' '}
+                  · Cached snapshot: {savedLabel}.{' '}
                   {isOnline
-                    ? 'Internet is back! Click "Sign in online" to unlock full editing and live sync.'
+                    ? 'Internet is back! Click "Sign in online" for full editing and live sync.'
                     : 'Viewing cached records (read-only until you reconnect and sign in online).'}
                 </div>
               </div>

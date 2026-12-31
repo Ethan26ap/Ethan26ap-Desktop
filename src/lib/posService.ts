@@ -40,6 +40,7 @@ import {
   round2,
   todayISO,
 } from './validation';
+import { normalizeEmail, normalizeUsername } from './operatorAuth';
 import type {
   BusinessProfile,
   CustomerCreditRecord,
@@ -57,6 +58,7 @@ import type {
   PosUserRole,
   PosVatMode,
   SaleRecord,
+  WorkspaceMemberLink,
 } from '../types/workbook';
 
 export interface CartLineInput {
@@ -1121,12 +1123,58 @@ export async function deleteAccountEntry(ownerId: string, id: string): Promise<v
   }
 }
 
+const VALID_EMAIL_DOC_RE = /^[^/\s]+@[^/\s]+$/;
+
+function sanitizeMemberEmail(raw?: string): string {
+  const email = normalizeEmail(raw);
+  if (!email || email.length < 3 || email.length > 120 || !VALID_EMAIL_DOC_RE.test(email)) {
+    return '';
+  }
+  return email;
+}
+
+/**
+ * Looks up whether a verified Firebase Auth user email is linked to an existing
+ * shared workspace created in User Management. Returns null if not invited or suspended.
+ */
+export async function resolveWorkspaceMembership(email: string): Promise<WorkspaceMemberLink | null> {
+  const cleanEmail = sanitizeMemberEmail(email);
+  if (!cleanEmail) return null;
+  try {
+    const snap = await getDocOfflineSafe(doc(db, 'member_invites', cleanEmail));
+    if (!snap || !snap.exists()) return null;
+    const data = snap.data() as Partial<WorkspaceMemberLink>;
+    if (
+      !data.ownerId ||
+      !data.posUserId ||
+      !data.role ||
+      data.status !== 'Active'
+    ) {
+      return null;
+    }
+    return {
+      ownerId: data.ownerId,
+      memberEmail: data.memberEmail || cleanEmail,
+      posUserId: data.posUserId,
+      role: data.role,
+      status: data.status,
+      workspaceName: data.workspaceName || '',
+    };
+  } catch (error) {
+    console.warn('Could not check shared workspace membership:', error);
+    return null;
+  }
+}
+
 export async function upsertPosUser(
   ownerId: string,
   hasExistingProfile: boolean,
   input: {
     username: string;
     fullName: string;
+    email?: string;
+    previousEmail?: string;
+    workspaceName?: string;
     role: PosUserRole;
     phone: string;
     branch: string;
@@ -1151,9 +1199,14 @@ export async function upsertPosUser(
       ? await hashPosPin(ownerId, input.pin.trim())
       : input.existingPinHash || (await hashPosPin(ownerId, '1234'));
 
+  const cleanEmail = sanitizeMemberEmail(input.email);
+  const prevEmail = sanitizeMemberEmail(input.previousEmail);
+  const workspaceName = clipStr(input.workspaceName || '', 120);
+
   const payload = {
-    username: clipStr(input.username.toLowerCase().replace(/\s+/g, ''), 40) || 'cashier',
+    username: clipStr(normalizeUsername(input.username), 40) || 'cashier',
     fullName: clipStr(input.fullName, 100) || 'POS Operator',
+    email: cleanEmail,
     role: input.role,
     phone: clipStr(input.phone || '', 40),
     branch: clipStr(input.branch || 'Kisenyi Main Counter', 80),
@@ -1169,15 +1222,56 @@ export async function upsertPosUser(
     notes: clipStr(input.notes || '', 240),
   };
 
+  const attachMemberSync = async (batch: ReturnType<typeof writeBatch>) => {
+    if (prevEmail && prevEmail !== cleanEmail) {
+      batch.delete(doc(db, 'workspaces', ownerId, 'members', prevEmail));
+      batch.delete(doc(db, 'member_invites', prevEmail));
+    }
+    if (cleanEmail) {
+      const memberPayload = {
+        ownerId,
+        memberEmail: cleanEmail,
+        posUserId: id,
+        role: payload.role,
+        status: payload.status,
+        workspaceName,
+      };
+      const memberRef = doc(db, 'workspaces', ownerId, 'members', cleanEmail);
+      const inviteRef = doc(db, 'member_invites', cleanEmail);
+      let memberExists = false;
+      let inviteExists = false;
+      try {
+        const [mSnap, iSnap] = await Promise.all([
+          getDocOfflineSafe(memberRef),
+          getDocOfflineSafe(inviteRef),
+        ]);
+        memberExists = Boolean(mSnap && mSnap.exists() && mSnap.data()?.ownerId === ownerId);
+        inviteExists = Boolean(iSnap && iSnap.exists() && iSnap.data()?.ownerId === ownerId);
+      } catch {
+        // Fallback to create path if read is unavailable
+      }
+      if (memberExists) {
+        batch.update(memberRef, { ...memberPayload, updatedAt: serverTimestamp() });
+      } else {
+        batch.set(memberRef, { ...memberPayload, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+      }
+      if (inviteExists) {
+        batch.update(inviteRef, { ...memberPayload, updatedAt: serverTimestamp() });
+      } else {
+        batch.set(inviteRef, { ...memberPayload, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+      }
+    }
+  };
+
   try {
     if (editId) {
-      await commitWrite(
-        updateDoc(doc(db, 'workspaces', ownerId, 'pos_users', id), {
-          ...payload,
-          updatedAt: serverTimestamp(),
-        }),
-        'POS user'
-      );
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'workspaces', ownerId, 'pos_users', id), {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+      await attachMemberSync(batch);
+      await commitWrite(batch.commit(), 'POS user', { waitForServer: true });
       return { user: { id, ownerId, ...payload }, createdProfile: null };
     }
     const profileAlreadyExists = await resolveProfileExists(ownerId, hasExistingProfile);
@@ -1189,7 +1283,8 @@ export async function upsertPosUser(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    await commitWrite(batch.commit());
+    await attachMemberSync(batch);
+    await commitWrite(batch.commit(), 'POS user', { waitForServer: true });
     return { user: { id, ownerId, ...payload }, createdProfile };
   } catch (error) {
     handleFirestoreError(error, editId ? OperationType.UPDATE : OperationType.CREATE, path);
@@ -1199,27 +1294,69 @@ export async function upsertPosUser(
 export async function togglePosUserStatus(
   ownerId: string,
   user: PosUser,
-  nextStatus: 'Active' | 'Suspended'
+  nextStatus: 'Active' | 'Suspended',
+  workspaceName?: string
 ): Promise<PosUser> {
   const path = `workspaces/${ownerId}/pos_users/${user.id}`;
+  const cleanEmail = sanitizeMemberEmail(user.email);
   try {
-    await commitWrite(
-      updateDoc(doc(db, 'workspaces', ownerId, 'pos_users', user.id), {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'workspaces', ownerId, 'pos_users', user.id), {
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+    if (cleanEmail) {
+      const memberPayload = {
+        ownerId,
+        memberEmail: cleanEmail,
+        posUserId: user.id,
+        role: user.role,
         status: nextStatus,
-        updatedAt: serverTimestamp(),
-      }),
-      'POS user'
-    );
+        workspaceName: clipStr(workspaceName || '', 120),
+      };
+      const memberRef = doc(db, 'workspaces', ownerId, 'members', cleanEmail);
+      const inviteRef = doc(db, 'member_invites', cleanEmail);
+      try {
+        const [mSnap, iSnap] = await Promise.all([
+          getDocOfflineSafe(memberRef),
+          getDocOfflineSafe(inviteRef),
+        ]);
+        if (mSnap && mSnap.exists() && mSnap.data()?.ownerId === ownerId) {
+          batch.update(memberRef, { ...memberPayload, updatedAt: serverTimestamp() });
+        } else {
+          batch.set(memberRef, { ...memberPayload, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        }
+        if (iSnap && iSnap.exists() && iSnap.data()?.ownerId === ownerId) {
+          batch.update(inviteRef, { ...memberPayload, updatedAt: serverTimestamp() });
+        } else {
+          batch.set(inviteRef, { ...memberPayload, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        }
+      } catch {
+        // Leave existing invite doc untouched if lookup fails offline
+      }
+    }
+    await commitWrite(batch.commit(), 'POS user', { waitForServer: true });
     return { ...user, status: nextStatus };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
-export async function deletePosUser(ownerId: string, id: string): Promise<void> {
+export async function deletePosUser(
+  ownerId: string,
+  id: string,
+  email?: string
+): Promise<void> {
   const path = `workspaces/${ownerId}/pos_users/${id}`;
+  const cleanEmail = sanitizeMemberEmail(email);
   try {
-    await commitWrite(deleteDoc(doc(db, 'workspaces', ownerId, 'pos_users', id)), 'POS user');
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'workspaces', ownerId, 'pos_users', id));
+    if (cleanEmail) {
+      batch.delete(doc(db, 'workspaces', ownerId, 'members', cleanEmail));
+      batch.delete(doc(db, 'member_invites', cleanEmail));
+    }
+    await commitWrite(batch.commit(), 'POS user', { waitForServer: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
