@@ -1963,6 +1963,7 @@ function WorkbookApp() {
                   activeOperator={activeOperator}
                   posUsers={workbook.posUsers}
                   onSwitchOperatorClick={openOperatorSwitcher}
+                  onOpenKpiSummary={() => setKpiSummaryOpen(true)}
                   onGoToInventory={() => setActiveSheet('inventory')}
                   onGoToRestock={(itemId) => {
                     setRestockItemId(itemId);
@@ -2810,6 +2811,8 @@ function WorkbookApp() {
         onNavigate={setActiveSheet}
         onExportExcel={() => void handleExportExcel()}
         onOpenAutomation={handleOpenAutomation}
+        readOnly={activeOperator.role === 'Cashier'}
+        viewerRole={activeOperator.role}
         onSaveOpeningCash={async (balance, date) => {
           const base = workbook.profile || buildDefaultProfile(workspaceOwnerId, user.displayName, user.email);
           await handleSaveProfile({

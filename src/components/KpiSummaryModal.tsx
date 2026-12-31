@@ -63,6 +63,8 @@ interface KpiSummaryModalProps {
   onSaveOpeningCash?: (balance: number, startDate: string) => Promise<void>;
   onAddCapitalInjection?: (input: CapitalInjectionInput) => Promise<void>;
   onDeleteCapitalInjection?: (id: string) => Promise<void>;
+  readOnly?: boolean;
+  viewerRole?: string;
 }
 
 interface MetricRow {
@@ -113,6 +115,8 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
   onSaveOpeningCash,
   onAddCapitalInjection,
   onDeleteCapitalInjection,
+  readOnly = false,
+  viewerRole,
 }) => {
   const [activeTab, setActiveTab] = useState<'summary' | 'capital'>('summary');
   const [copied, setCopied] = useState(false);
@@ -527,8 +531,13 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
         {/* Header */}
         <div className="px-6 py-4 bg-[#0F172A] text-white flex flex-wrap items-start justify-between gap-4 shrink-0">
           <div className="min-w-0">
-            <h2 className="font-display text-lg font-bold tracking-tight">
-              Workbook Key Performance Summary
+            <h2 className="font-display text-lg font-bold tracking-tight flex flex-wrap items-center gap-2">
+              <span>Workbook Key Performance Summary</span>
+              {readOnly ? (
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-white/10 text-teal-200 border border-white/15">
+                  View Only{viewerRole ? ` · ${viewerRole}` : ''}
+                </span>
+              ) : null}
             </h2>
             <p className="text-xs text-slate-200 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span>{summary.businessName}</span>
@@ -678,6 +687,7 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
                 </div>
               </div>
 
+              {!readOnly && onAddCapitalInjection ? (
               <form
                 onSubmit={(e) => void handleAddCapitalInjection(e)}
                 className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
@@ -817,6 +827,11 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
                   </button>
                 </div>
               </form>
+              ) : (
+                <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs text-[#4E2B16]">
+                  View-only mode{viewerRole ? ` (${viewerRole})` : ''}. Click any effective date below to inspect how that capital injection affects Cash at Hand.
+                </div>
+              )}
 
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                 <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
@@ -856,7 +871,7 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
                           <th className="py-2.5 px-3">Source / Description</th>
                           <th className="py-2.5 px-3">Effect on Cash at Hand</th>
                           <th className="py-2.5 px-4 text-right">Amount</th>
-                          {onDeleteCapitalInjection ? (
+                          {!readOnly && onDeleteCapitalInjection ? (
                             <th className="py-2.5 px-3 text-right">Action</th>
                           ) : null}
                         </tr>
@@ -916,7 +931,7 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
                               <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-emerald-700 whitespace-nowrap">
                                 +{m(Number(entry.amount) || 0)}
                               </td>
-                              {onDeleteCapitalInjection ? (
+                              {!readOnly && onDeleteCapitalInjection ? (
                                 <td className="py-2.5 px-3 text-right whitespace-nowrap">
                                   {confirmDeleteCapId === entry.id ? (
                                     <div className="inline-flex items-center gap-1.5">
@@ -1012,6 +1027,17 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
                 >
                   Latest{availableCashDays[0] ? ` (${availableCashDays[0]})` : ''}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCashDay(localISODate())}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                    activeCashDay === localISODate()
+                      ? 'bg-[#0F766E] text-white font-semibold'
+                      : 'bg-white border border-slate-200 text-[#2E170A] hover:bg-slate-50'
+                  }`}
+                >
+                  Today
+                </button>
                 {availableCashDays.slice(0, 5).map((day) => (
                   <button
                     key={day}
@@ -1028,8 +1054,8 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
                 ))}
                 <input
                   type="date"
-                  aria-label="Select date for daily KPI snapshot and Cash at Hand calculation"
-                  value={activeCashDay || summary.cashAtHandDate || ''}
+                  aria-label="Select any date for daily KPI snapshot and Cash at Hand calculation"
+                  value={activeCashDay || summary.cashAtHandDate || localISODate()}
                   onChange={(e) => setSelectedCashDay(e.target.value)}
                   className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-mono text-[#1C0E05] focus:outline-none focus:ring-2 focus:ring-teal-600/30"
                 />
@@ -1048,71 +1074,89 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
               <span className="text-[11px] font-semibold text-[#1C0E05]">
                 Initial Opening Cash
               </span>
-              <input
-                type="number"
-                inputMode="decimal"
-                min="0"
-                step="any"
-                placeholder="0"
-                value={openingCashInput}
-                onChange={(e) => {
-                  setOpeningCashInput(e.target.value);
-                  setSavedOpeningNotice(false);
-                  setOpeningCashError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleSaveOpeningCash();
-                  }
-                }}
-                aria-label={`Initial opening cash balance in ${summary.currency}`}
-                className="w-32 px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-mono tabular-nums text-[#1C0E05] focus:outline-none focus:ring-2 focus:ring-teal-600/30"
-              />
-              <span className="text-[11px] text-[#4E2B16]">as of</span>
-              <input
-                type="date"
-                value={openingCashDateInput}
-                onChange={(e) => {
-                  setOpeningCashDateInput(e.target.value);
-                  setSavedOpeningNotice(false);
-                }}
-                aria-label="Optional start-of-business date for initial opening cash"
-                className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-mono text-[#1C0E05] focus:outline-none focus:ring-2 focus:ring-teal-600/30"
-              />
-              {onSaveOpeningCash ? (
-                <button
-                  type="button"
-                  onClick={() => void handleSaveOpeningCash()}
-                  disabled={savingOpeningCash || !isOpeningCashDirty}
-                  className="px-2.5 py-1 rounded-lg bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-40 text-white text-[11px] font-semibold transition-colors cursor-pointer"
-                >
-                  {savingOpeningCash ? 'Saving...' : 'Save'}
-                </button>
-              ) : null}
-              {savedOpeningNotice ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
-                  <Check className="w-3.5 h-3.5" /> Saved
-                </span>
-              ) : null}
-              {openingCashError ? (
-                <span className="text-[11px] font-medium text-red-700">{openingCashError}</span>
+              {readOnly || !onSaveOpeningCash ? (
+                <>
+                  <span className="font-mono tabular-nums text-[11px] font-semibold text-[#1C0E05]">
+                    {m(savedOpeningCash ?? 0)}
+                  </span>
+                  {savedOpeningDate ? (
+                    <span className="text-[11px] text-[#4E2B16]">
+                      as of <span className="font-mono">{savedOpeningDate}</span>
+                    </span>
+                  ) : null}
+                  <span className="text-[11px] text-[#633A1E]">
+                    · each day&apos;s closing Cash at Hand automatically rolls into the next day
+                  </span>
+                </>
               ) : (
-                <span className="text-[11px] text-[#633A1E]">
-                  Start-of-business cash · each day&apos;s closing Cash at Hand automatically rolls into the next day
-                </span>
+                <>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    value={openingCashInput}
+                    onChange={(e) => {
+                      setOpeningCashInput(e.target.value);
+                      setSavedOpeningNotice(false);
+                      setOpeningCashError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSaveOpeningCash();
+                      }
+                    }}
+                    aria-label={`Initial opening cash balance in ${summary.currency}`}
+                    className="w-32 px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-mono tabular-nums text-[#1C0E05] focus:outline-none focus:ring-2 focus:ring-teal-600/30"
+                  />
+                  <span className="text-[11px] text-[#4E2B16]">as of</span>
+                  <input
+                    type="date"
+                    value={openingCashDateInput}
+                    onChange={(e) => {
+                      setOpeningCashDateInput(e.target.value);
+                      setSavedOpeningNotice(false);
+                    }}
+                    aria-label="Optional start-of-business date for initial opening cash"
+                    className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-mono text-[#1C0E05] focus:outline-none focus:ring-2 focus:ring-teal-600/30"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveOpeningCash()}
+                    disabled={savingOpeningCash || !isOpeningCashDirty}
+                    className="px-2.5 py-1 rounded-lg bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-40 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                  >
+                    {savingOpeningCash ? 'Saving...' : 'Save'}
+                  </button>
+                  {savedOpeningNotice ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                      <Check className="w-3.5 h-3.5" /> Saved
+                    </span>
+                  ) : null}
+                  {openingCashError ? (
+                    <span className="text-[11px] font-medium text-red-700">{openingCashError}</span>
+                  ) : (
+                    <span className="text-[11px] text-[#633A1E]">
+                      Start-of-business cash · each day&apos;s closing Cash at Hand automatically rolls into the next day
+                    </span>
+                  )}
+                  {onAddCapitalInjection ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('capital');
+                        if (selectedSnapshotDate) setCapDateInput(selectedSnapshotDate);
+                      }}
+                      className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Inject Capital</span>
+                    </button>
+                  ) : null}
+                </>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('capital');
-                  if (selectedSnapshotDate) setCapDateInput(selectedSnapshotDate);
-                }}
-                className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
-              >
-                <Plus className="w-3 h-3" />
-                <span>Inject Capital</span>
-              </button>
             </div>
           </div>
 
@@ -2533,23 +2577,25 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
             >
               Open Audit
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenAutomation();
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                summary.pendingAutomations > 0
-                  ? 'bg-[#0F766E] hover:bg-[#115E59] text-white'
-                  : 'bg-slate-100 hover:bg-slate-200 text-[#2E170A]'
-              }`}
-            >
-              <Play className="w-3 h-3" />
-              {summary.pendingAutomations > 0
-                ? `Automate (${summary.pendingAutomations})`
-                : 'Auto-Sync Check'}
-            </button>
+            {!readOnly ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAutomation();
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                  summary.pendingAutomations > 0
+                    ? 'bg-[#0F766E] hover:bg-[#115E59] text-white'
+                    : 'bg-slate-100 hover:bg-slate-200 text-[#2E170A]'
+                }`}
+              >
+                <Play className="w-3 h-3" />
+                {summary.pendingAutomations > 0
+                  ? `Automate (${summary.pendingAutomations})`
+                  : 'Auto-Sync Check'}
+              </button>
+            ) : null}
           </div>
         </div>
       </div>

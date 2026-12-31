@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Calendar,
   CheckCircle2,
+  ClipboardList,
   Minus,
   Plus,
   ReceiptText,
@@ -67,6 +68,7 @@ interface PosTerminalSheetProps {
   onSwitchOperatorClick: () => void;
   onGoToInventory: () => void;
   onGoToRestock?: (itemId: string) => void;
+  onOpenKpiSummary?: () => void;
   onCheckoutComplete: (payload: {
     receipt: PosReceipt;
     sale: SaleRecord;
@@ -128,6 +130,7 @@ export const PosTerminalSheet: React.FC<PosTerminalSheetProps> = ({
   onSwitchOperatorClick,
   onGoToInventory,
   onGoToRestock,
+  onOpenKpiSummary,
   onCheckoutComplete,
   onReceiptUpdated,
   onReceiptDeleted,
@@ -703,6 +706,16 @@ export const PosTerminalSheet: React.FC<PosTerminalSheetProps> = ({
               <span className="text-orange-700 hover:text-orange-900 underline ml-1">Switch</span>
             )}
           </button>
+          {onOpenKpiSummary && (
+            <button
+              type="button"
+              onClick={onOpenKpiSummary}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-orange-200 bg-orange-50 hover:bg-orange-100 text-[#7C2D12] text-xs font-semibold cursor-pointer"
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              <span>KPI Summary</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onGoToInventory}

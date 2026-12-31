@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ClipboardList,
   FileSpreadsheet,
   LogOut,
   Menu,
@@ -20,6 +21,7 @@ import { DashboardSheet } from './DashboardSheet';
 import { ExpensesSheet } from './ExpensesSheet';
 import { FinancialAnalyticsSheet } from './FinancialAnalyticsSheet';
 import { InventorySheet } from './InventorySheet';
+import { KpiSummaryModal } from './KpiSummaryModal';
 import { LedgerAuditSheet } from './LedgerAuditSheet';
 import { MaizeFarmBackdrop } from './MaizeFarmBackdrop';
 import { OnlineOrdersSheet } from './OnlineOrdersSheet';
@@ -68,6 +70,7 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [aiChatOpen, setAiChatOpen] = useState(false);
+  const [kpiSummaryOpen, setKpiSummaryOpen] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -242,6 +245,14 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
+                onClick={() => setKpiSummaryOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-orange-200 bg-orange-50 hover:bg-orange-100 text-[#7C2D12] text-xs font-semibold whitespace-nowrap cursor-pointer"
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span>KPI Summary</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => void handleExportExcel()}
                 disabled={exportingExcel}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#166534] hover:bg-[#14532D] disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
@@ -333,14 +344,7 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
                 onOpenAutomation={() =>
                   setNotice('Connect to the internet and sign in online to run automation.')
                 }
-                onOpenKpiSummary={() =>
-                  setNotice(
-                    `Cached summary: ${workbook.sales.length} sales (${formatMoney(
-                      workbook.sales.reduce((s, r) => s + (Number(r.total) || 0), 0),
-                      currency
-                    )}), ${workbook.inventory.length} inventory items.`
-                  )
-                }
+                onOpenKpiSummary={() => setKpiSummaryOpen(true)}
               />
             )}
 
@@ -431,6 +435,18 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
           <span className="hidden sm:inline">Ethan</span>
         </button>
       )}
+      <KpiSummaryModal
+        open={kpiSummaryOpen}
+        onClose={() => setKpiSummaryOpen(false)}
+        data={workbook}
+        onNavigate={handleSelectSheet}
+        onExportExcel={() => void handleExportExcel()}
+        onOpenAutomation={() =>
+          setNotice('Connect to the internet and sign in online to run automation.')
+        }
+        readOnly
+        viewerRole={activeOperator?.role || 'Offline View'}
+      />
       <AiAssistantChatWidget
         workbookData={workbook}
         isOpen={aiChatOpen}
