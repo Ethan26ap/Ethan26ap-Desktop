@@ -33,6 +33,13 @@ export interface AccountBalanceRow {
   entries: number;
 }
 
+export interface ExpenseCategoryRow {
+  category: string;
+  amount: number;
+  count: number;
+  percentage: number;
+}
+
 export interface LatestDateSaleItem {
   id: string;
   invoiceNo: string;
@@ -344,6 +351,13 @@ export interface WorkbookKpiSummary {
   auditWarnings: number;
   pendingAutomations: number;
   // Roll-ups & Narrative
+  selectedYear: string;
+  isYtd: boolean;
+  openingStockValue: number;
+  closingStockValue: number;
+  openingCashYear: number;
+  closingCashYear: number;
+  expenseCategoryBreakdown: ExpenseCategoryRow[];
   sheetRows: KpiSheetRow[];
   highlights: string[];
 }
@@ -831,6 +845,64 @@ export function filterWorkbookByMonth(data: WorkbookData, monthKey: string | nul
   };
 }
 
+export function getWorkbookYears(data: WorkbookData): string[] {
+  const set = new Set<string>();
+  const addDate = (raw: string | undefined | null) => {
+    const clean = (raw || '').trim();
+    if (/^\d{4}/.test(clean)) {
+      set.add(clean.slice(0, 4));
+    }
+  };
+  for (const s of data.sales) addDate(s.date);
+  for (const p of data.purchases) addDate(p.date);
+  for (const e of data.expenses) addDate(e.date);
+  for (const r of data.posReceipts || []) addDate(r.date);
+  for (const a of data.posAccounts || []) addDate(a.date);
+  for (const c of data.customerCredits || []) addDate(c.date);
+  for (const i of data.inventory) addDate(getInventoryItemCreatedDateISO(i) ?? getInventoryItemDateISO(i));
+
+  const currentYear = new Date().getFullYear().toString();
+  set.add(currentYear);
+
+  return Array.from(set).sort((a, b) => b.localeCompare(a));
+}
+
+export function filterWorkbookByYear(data: WorkbookData, year: string | null): WorkbookData {
+  if (!year || year === 'all') return data;
+  const match = (raw: string | undefined | null) => (raw || '').trim().startsWith(year);
+  return {
+    ...data,
+    sales: data.sales.filter((s) => match(s.date)),
+    purchases: data.purchases.filter((p) => match(p.date)),
+    expenses: data.expenses.filter((e) => match(e.date)),
+    posReceipts: (data.posReceipts || []).filter((r) => match(r.date)),
+    posAccounts: (data.posAccounts || []).filter((a) => match(a.date)),
+    customerCredits: (data.customerCredits || []).filter((c) => match(c.date)),
+  };
+}
+
+export function computeExpenseCategoryBreakdown(expenses: { category?: string; amount?: number }[]): ExpenseCategoryRow[] {
+  const map = new Map<string, { amount: number; count: number }>();
+  let total = 0;
+  for (const e of expenses) {
+    const cat = (e.category || '').trim() || 'General Expense';
+    const amt = Number(e.amount) || 0;
+    total += amt;
+    const curr = map.get(cat) || { amount: 0, count: 0 };
+    curr.amount += amt;
+    curr.count += 1;
+    map.set(cat, curr);
+  }
+  return Array.from(map.entries())
+    .map(([category, { amount, count }]) => ({
+      category,
+      amount: roundMoney(amount),
+      count,
+      percentage: total > 0 ? (amount / total) * 100 : 0,
+    }))
+    .sort((a, b) => b.amount - a.amount);
+}
+
 export function buildMonthlyKpiBreakdown(
   data: WorkbookData,
   openingCashBalance?: number,
@@ -1278,7 +1350,8 @@ export function buildWorkbookKpiSummary(
   fullData?: WorkbookData,
   cashAtHandDay?: string | null,
   openingCashBalance?: number,
-  openingCashDate?: string | null
+  openingCashDate?: string | null,
+  selectedYear?: string | null
 ): WorkbookKpiSummary {
   const profile = data.profile;
   const currency: CurrencyCode = profile?.currency || 'UGX';
@@ -1437,6 +1510,35 @@ export function buildWorkbookKpiSummary(
   const orderedPurchasesTotal = data.purchases
     .filter((p) => p.status === 'Ordered')
     .reduce((sum, p) => sum + (Number(p.totalCost) || 0), 0);
+
+  const currentYearStr = new Date().getFullYear().toString();
+  const activeYear = selectedYear && selectedYear !== 'all' ? selectedYear : null;
+  const isYtd = activeYear ? activeYear === currentYearStr : false;
+
+  let openingStockValue = stockLeftValue;
+  let closingStockValue = stockLeftValue;
+  let openingCashYear = dailyCash.openingCashForDay;
+  let closingCashYear = cashAtHand;
+
+  if (activeYear) {
+    const prevYear = String(Number(activeYear) - 1);
+    const prevYearDec31 = `${prevYear}-12-31`;
+    const targetDec31 = activeYear === currentYearStr ? localISODate() : `${activeYear}-12-31`;
+
+    const prevSnapshot = buildSelectedDateSnapshot((fullData || data), prevYearDec31, openingCashBalance, openingCashDate);
+    const currentSnapshot = buildSelectedDateSnapshot((fullData || data), targetDec31, openingCashBalance, openingCashDate);
+
+    openingStockValue = prevSnapshot.stockLeftValue;
+    closingStockValue = currentSnapshot.stockLeftValue;
+
+    const prevCash = computeDailyCashAtHand((fullData || data), prevYearDec31, null, openingCashBalance, openingCashDate);
+    const currCash = computeDailyCashAtHand((fullData || data), targetDec31, null, openingCashBalance, openingCashDate);
+
+    openingCashYear = prevCash.cashAtHand;
+    closingCashYear = currCash.cashAtHand;
+  }
+
+  const expenseCategoryBreakdown = computeExpenseCategoryBreakdown(data.expenses);
 
   // Credits breakdown
   const credits = data.customerCredits || [];
@@ -1767,6 +1869,13 @@ export function buildWorkbookKpiSummary(
     auditCritical: audit.criticalCount,
     auditWarnings: audit.warningCount,
     pendingAutomations: automation.totalActions,
+    selectedYear: activeYear || 'all',
+    isYtd,
+    openingStockValue,
+    closingStockValue,
+    openingCashYear,
+    closingCashYear,
+    expenseCategoryBreakdown,
     sheetRows,
     highlights,
   };

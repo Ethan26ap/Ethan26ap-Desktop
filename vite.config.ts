@@ -7,6 +7,10 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    define: {
+      'process.env.BUILD_NUMBER': JSON.stringify(process.env.BUILD_NUMBER || ''),
+      'process.env.GITHUB_REPOSITORY': JSON.stringify(process.env.GITHUB_REPOSITORY || ''),
+    },
     plugins: [
       react(),
       tailwindcss(),

@@ -17,6 +17,7 @@ import {
   PieChart,
   Play,
   Receipt,
+  RefreshCw,
   ScanSearch,
   ShieldCheck,
   ShoppingCart,
@@ -301,6 +302,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'onlineOrders', index: '11', label: 'Online Orders & AI', count: counts.onlineOrders, icon: MessageSquare },
     { id: 'workspace', index: '12', label: 'Google Workspace', emoji: '☁️', icon: Globe },
     { id: 'stores', index: '13', label: 'Store Locations & Map', emoji: '🗺️', icon: MapPin },
+    { id: 'updates', index: '14', label: 'Updates & Sync', emoji: '🔄', icon: RefreshCw },
   ];
 
   const sheetTabs: SheetTabItem[] = [

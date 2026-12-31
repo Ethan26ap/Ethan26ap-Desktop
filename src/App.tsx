@@ -66,6 +66,7 @@ import { DesktopLockScreen } from './components/DesktopLockScreen';
 import { OfflineWorkspaceView } from './components/OfflineWorkspaceView';
 import { TerminalLockScreen } from './components/TerminalLockScreen';
 import { WorkspaceHubSheet } from './components/WorkspaceHubSheet';
+import { UpdatesSyncSheet } from './components/UpdatesSyncSheet';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   clearOfflineAccount,
@@ -196,6 +197,7 @@ const SHEET_LABELS: Record<SheetId, string> = {
   workspace: '☁️ Google Workspace',
   stores: '🗺️ Store Locations & Map',
   profile: 'Business Profile',
+  updates: '🔄 Updates & Sync',
 };
 
 const BRANDING_STORAGE_KEY = 'ug_grain_login_branding';
@@ -2754,6 +2756,9 @@ function WorkbookApp() {
                   onDownloadFormBuilder={handleDownloadFormBuilder}
                   onSave={handleSaveProfile}
                 />
+              )}
+              {activeSheet === 'updates' && (
+                <UpdatesSyncSheet syncMeta={syncMeta} />
               )}
               </ScrollFlyIn>
             </>

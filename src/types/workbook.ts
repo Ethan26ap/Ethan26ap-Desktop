@@ -21,7 +21,8 @@ export type SheetId =
   | 'onlineOrders'
   | 'workspace'
   | 'stores'
-  | 'profile';
+  | 'profile'
+  | 'updates';
 
 export type CurrencyCode =
   | 'UGX'

@@ -33,14 +33,17 @@ import {
   buildMonthlyKpiBreakdown,
   buildSelectedDateSnapshot,
   buildWorkbookKpiSummary,
+  computeExpenseCategoryBreakdown,
   downloadKpiSummaryCsv,
   downloadSelectedDateKpiCsv,
   filterWorkbookByMonth,
+  filterWorkbookByYear,
   formatKpiSummaryText,
   formatMonthLabel,
   formatSelectedDateKpiText,
   getCashAtHandDays,
   getWorkbookMonths,
+  getWorkbookYears,
 } from '../lib/workbookKpiSummary';
 import type { PosAccountType, SheetId, WorkbookData } from '../types/workbook';
 
@@ -280,21 +283,25 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
     }
   };
 
-  const availableMonths = useMemo(() => (open ? getWorkbookMonths(data) : []), [open, data]);
+  const availableYears = useMemo(() => getWorkbookYears(data), [data]);
+  const [selectedYear, setSelectedYear] = useState<string>('all');
+  const yearFilteredData = useMemo(() => filterWorkbookByYear(data, selectedYear), [data, selectedYear]);
+
+  const availableMonths = useMemo(() => (open ? getWorkbookMonths(yearFilteredData) : []), [open, yearFilteredData]);
   const activeMonth =
     showFullPeriod && selectedMonth !== 'all' && availableMonths.some((m) => m.key === selectedMonth)
       ? selectedMonth
       : 'all';
   const activeScopeLabel =
-    activeMonth === 'all' ? 'All Months' : formatMonthLabel(activeMonth);
+    activeMonth === 'all' ? (selectedYear === 'all' ? 'All Years' : `FY ${selectedYear} (Jan 1 – Dec 31)`) : formatMonthLabel(activeMonth);
 
   const availableCashDays = useMemo(() => {
     if (!open) return [];
-    const scopedData = filterWorkbookByMonth(data, activeMonth);
+    const scopedData = filterWorkbookByMonth(yearFilteredData, activeMonth);
     return getCashAtHandDays(scopedData).filter((d) =>
       activeMonth === 'all' ? true : d.startsWith(activeMonth)
     );
-  }, [open, data, activeMonth]);
+  }, [open, yearFilteredData, activeMonth]);
 
   const activeCashDay =
     selectedCashDay && (!showFullPeriod || activeMonth === 'all' || selectedCashDay.startsWith(activeMonth))
@@ -304,30 +311,31 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
   const monthlyRows = useMemo(
     () =>
       open && showFullPeriod
-        ? buildMonthlyKpiBreakdown(data, openingCashBalance, cleanOpeningCashDate || null)
+        ? buildMonthlyKpiBreakdown(yearFilteredData, openingCashBalance, cleanOpeningCashDate || null)
         : [],
-    [open, data, showFullPeriod, openingCashBalance, cleanOpeningCashDate]
+    [open, yearFilteredData, showFullPeriod, openingCashBalance, cleanOpeningCashDate]
   );
 
   const dailyRows = useMemo(
     () =>
       open && showFullPeriod
-        ? buildDailyKpiBreakdown(data, activeMonth, openingCashBalance, cleanOpeningCashDate || null)
+        ? buildDailyKpiBreakdown(yearFilteredData, activeMonth, openingCashBalance, cleanOpeningCashDate || null)
         : [],
-    [open, data, activeMonth, showFullPeriod, openingCashBalance, cleanOpeningCashDate]
+    [open, yearFilteredData, activeMonth, showFullPeriod, openingCashBalance, cleanOpeningCashDate]
   );
 
   const summary = useMemo(() => {
     if (!open) return null;
-    const scopedData = filterWorkbookByMonth(data, activeMonth);
+    const scopedData = filterWorkbookByMonth(yearFilteredData, activeMonth);
     return buildWorkbookKpiSummary(
       scopedData,
       data,
       activeCashDay || null,
       openingCashBalance,
-      cleanOpeningCashDate || null
+      cleanOpeningCashDate || null,
+      selectedYear
     );
-  }, [open, data, activeMonth, activeCashDay, openingCashBalance, cleanOpeningCashDate]);
+  }, [open, yearFilteredData, data, activeMonth, activeCashDay, openingCashBalance, cleanOpeningCashDate, selectedYear]);
 
   const selectedSnapshotDate = activeCashDay || summary?.cashAtHandDate || '';
   const selectedDateSnapshot = useMemo(
@@ -974,6 +982,47 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
             </div>
           ) : (
           <>
+          {/* Financial Year Filter Bar */}
+          {showFullPeriod && availableYears.length > 0 ? (
+            <div className="no-print flex flex-wrap items-center gap-2 pb-2 border-b border-slate-200">
+              <span className="text-[11px] font-semibold text-[#1C0E05] mr-1">Financial Year</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedYear('all');
+                  setSelectedMonth('all');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  selectedYear === 'all'
+                    ? 'bg-[#0F172A] text-white'
+                    : 'bg-white border border-slate-200 text-[#2E170A] hover:bg-slate-50'
+                }`}
+              >
+                All Years
+              </button>
+              {availableYears.map((yr) => (
+                <button
+                  key={yr}
+                  type="button"
+                  onClick={() => {
+                    setSelectedYear(yr);
+                    setSelectedMonth('all');
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition-colors cursor-pointer ${
+                    selectedYear === yr
+                      ? 'bg-[#0F766E] text-white'
+                      : 'bg-white border border-slate-200 text-[#2E170A] hover:bg-slate-50'
+                  }`}
+                >
+                  FY {yr} {yr === new Date().getFullYear().toString() ? '(YTD)' : ''}
+                </button>
+              ))}
+              <span className="ml-auto text-[11px] font-medium px-2.5 py-1 rounded-md bg-teal-50 text-teal-800 border border-teal-200">
+                {summary.isYtd ? 'Year-to-Date (Jan 1 – Today)' : selectedYear !== 'all' ? `Full Year FY ${selectedYear}` : 'All Years Rollup'}
+              </span>
+            </div>
+          ) : null}
+
           {/* Month Filter Bar (Full Period Mode) */}
           {showFullPeriod && availableMonths.length > 0 ? (
             <div className="no-print flex flex-wrap items-center gap-2 pb-1 border-b border-slate-200">
@@ -1758,6 +1807,117 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
               ))}
             </ul>
           </div>
+
+          {/* Financial Year Roll-Forward Stock & Cash Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <div className="text-xs font-bold text-[#1C0E05] flex items-center justify-between">
+                <span>Stock Value Roll-Forward</span>
+                <span className="text-[11px] font-mono text-teal-800 font-semibold">{summary.selectedYear === 'all' ? 'All Years' : `FY ${summary.selectedYear}`}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-3 mt-3 pt-3 border-t border-slate-100">
+                <div>
+                  <div className="text-[11px] text-[#4E2B16]">Opening Stock (Jan 1)</div>
+                  <div className="font-mono tabular-nums text-base font-bold text-[#1C0E05] mt-0.5">
+                    {formatMoney(summary.openingStockValue, summary.currency)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#4E2B16]">Closing Stock (Dec 31)</div>
+                  <div className="font-mono tabular-nums text-base font-bold text-teal-800 mt-0.5">
+                    {formatMoney(summary.closingStockValue, summary.currency)}
+                  </div>
+                </div>
+              </div>
+              <div className="text-[11px] text-[#633A1E] mt-2">
+                Closing stock at cost on 31 Dec carries forward as opening stock on 1 Jan.
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <div className="text-xs font-bold text-[#1C0E05] flex items-center justify-between">
+                <span>Cash at Hand Roll-Forward</span>
+                <span className="text-[11px] font-mono text-teal-800 font-semibold">{summary.selectedYear === 'all' ? 'All Years' : `FY ${summary.selectedYear}`}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-3 mt-3 pt-3 border-t border-slate-100">
+                <div>
+                  <div className="text-[11px] text-[#4E2B16]">Opening Cash (Jan 1)</div>
+                  <div className="font-mono tabular-nums text-base font-bold text-[#1C0E05] mt-0.5">
+                    {formatMoney(summary.openingCashYear, summary.currency)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#4E2B16]">Closing Cash (Dec 31)</div>
+                  <div className="font-mono tabular-nums text-base font-bold text-emerald-700 mt-0.5">
+                    {formatMoney(summary.closingCashYear, summary.currency)}
+                  </div>
+                </div>
+              </div>
+              <div className="text-[11px] text-[#633A1E] mt-2">
+                Closing cash at hand on 31 Dec carries forward as opening cash on 1 Jan.
+              </div>
+            </div>
+          </div>
+
+          {/* Expense Breakdown by Category */}
+          {summary.expenseCategoryBreakdown.length > 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-100">
+                <h3 className="font-display text-sm font-bold text-[#1C0E05]">
+                  Expense Breakdown by Category ({summary.selectedYear === 'all' ? 'All Years' : `FY ${summary.selectedYear}`})
+                </h3>
+                <p className="text-[11px] text-[#4E2B16] mt-0.5">
+                  Operating expenses categorized by type and share of total OpEx
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs sm:text-[13px]">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-[#4E2B16]">
+                      <th className="py-2.5 px-5">Expense Category</th>
+                      <th className="py-2.5 px-3 text-right">Entries</th>
+                      <th className="py-2.5 px-3 text-right">Total Amount</th>
+                      <th className="py-2.5 px-5 text-right">% of OpEx</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {summary.expenseCategoryBreakdown.map((row) => (
+                      <tr key={row.category} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-5 font-semibold text-[#1C0E05]">
+                          {row.category}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#3E200F]">
+                          {row.count}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-[#1C0E05]">
+                          {m(row.amount)}
+                        </td>
+                        <td className="py-2.5 px-5 text-right font-mono tabular-nums text-teal-800">
+                          {row.percentage.toFixed(1)}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="border-t border-slate-200 bg-slate-50/80 text-xs">
+                      <td className="py-2.5 px-5 font-display font-bold text-[#1C0E05]">
+                        Total OpEx
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#1C0E05]">
+                        {summary.expenseCategoryBreakdown.reduce((sum, r) => sum + r.count, 0)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-[#1C0E05]">
+                        {m(summary.expenses)}
+                      </td>
+                      <td className="py-2.5 px-5 text-right font-mono tabular-nums font-bold text-teal-800">
+                        100.0%
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+          ) : null}
 
           {/* Gross Profit & Net Profit by Month Summary */}
           {monthlyRows.length > 0 ? (
