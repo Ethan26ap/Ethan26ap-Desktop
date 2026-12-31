@@ -1,0 +1,22 @@
+name: Build desktop installer
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --legacy-peer-deps --no-audit --no-fund
+      # Each build needs a higher version number, or installed apps will not update.
+      - run: npm version 1.0.${{ github.run_number }} --no-git-tag-version --allow-same-version
+      - run: npm run desktop:build -- --publish always -c.publish.provider=github -c.publish.releaseType=release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VITE_GOOGLE_MAPS_API_KEY: ${{ secrets.VITE_GOOGLE_MAPS_API_KEY }}

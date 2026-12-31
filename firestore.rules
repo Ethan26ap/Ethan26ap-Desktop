@@ -1,0 +1,1000 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Helpers
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(ownerId) {
+      return isVerified() && request.auth.uid == ownerId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isReqStr(data, field, minLen, maxLen) {
+      return field in data
+        && data[field] is string
+        && data[field].size() >= minLen
+        && data[field].size() <= maxLen;
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data)
+        || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidNumber(data, field, minVal, maxVal) {
+      return field in data
+        && (data[field] is int || data[field] is float)
+        && data[field] >= minVal
+        && data[field] <= maxVal;
+    }
+
+    function isBoolField(data, field) {
+      return field in data && data[field] is bool;
+    }
+
+    function isOptBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function hasWorkspaceAfter(ownerId) {
+      return existsAfter(/databases/$(database)/documents/workspaces/$(ownerId));
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints (Matching firebase-blueprint.json)
+    // ---------------------------------------------------------
+    function isValidBusinessProfile(data, ownerId) {
+      let allowedKeys = [
+        'ownerId', 'businessName', 'tradingName', 'tagline', 'industry',
+        'businessType', 'registrationNumber', 'taxId', 'currency',
+        'streetAddress', 'city', 'stateRegion', 'postalCode', 'country',
+        'phone', 'email', 'website', 'businessHours', 'foundedYear',
+        'ownerName', 'bankInfo', 'invoiceTerms', 'operatingStatus',
+        'sampleLoaded', 'openingCashBalance', 'openingCashDate',
+        'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerId', 'businessName', 'currency', 'operatingStatus',
+        'sampleLoaded', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isReqStr(data, 'businessName', 1, 120)
+        && isOptStr(data, 'tradingName', 120)
+        && isOptStr(data, 'tagline', 180)
+        && isOptStr(data, 'industry', 80)
+        && isOptStr(data, 'businessType', 60)
+        && isOptStr(data, 'registrationNumber', 60)
+        && isOptStr(data, 'taxId', 60)
+        && data.currency in ['UGX', 'USD', 'EUR', 'GBP', 'KES', 'CAD', 'AUD', 'ZAR', 'NGN', 'INR']
+        && isOptStr(data, 'streetAddress', 160)
+        && isOptStr(data, 'city', 80)
+        && isOptStr(data, 'stateRegion', 80)
+        && isOptStr(data, 'postalCode', 24)
+        && isOptStr(data, 'country', 80)
+        && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'email', 120)
+        && isOptStr(data, 'website', 160)
+        && isOptStr(data, 'businessHours', 120)
+        && isOptStr(data, 'foundedYear', 10)
+        && isOptStr(data, 'ownerName', 100)
+        && isOptStr(data, 'bankInfo', 160)
+        && isOptStr(data, 'invoiceTerms', 200)
+        && data.operatingStatus in ['Open', 'By Appointment', 'Seasonal', 'Closed']
+        && data.sampleLoaded is bool
+        && (!('openingCashBalance' in data) || isValidNumber(data, 'openingCashBalance', 0, 100000000000))
+        && isOptStr(data, 'openingCashDate', 20)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSale(data, ownerId) {
+      let allowedKeys = [
+        'ownerId', 'invoiceNo', 'date', 'customerName', 'itemDescription',
+        'category', 'quantity', 'unitPrice', 'unitCost', 'costOfSales',
+        'taxRate', 'subtotal', 'taxAmount', 'total', 'paymentMethod',
+        'status', 'notes', 'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerId', 'invoiceNo', 'date', 'customerName', 'itemDescription',
+        'category', 'quantity', 'unitPrice', 'taxRate', 'subtotal',
+        'taxAmount', 'total', 'paymentMethod', 'status',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isReqStr(data, 'invoiceNo', 1, 40)
+        && isReqStr(data, 'date', 4, 20)
+        && isReqStr(data, 'customerName', 1, 120)
+        && isReqStr(data, 'itemDescription', 1, 200)
+        && isReqStr(data, 'category', 1, 60)
+        && isValidNumber(data, 'quantity', 0, 100000000)
+        && isValidNumber(data, 'unitPrice', 0, 100000000)
+        && (!('unitCost' in data) || isValidNumber(data, 'unitCost', 0, 100000000))
+        && (!('costOfSales' in data) || isValidNumber(data, 'costOfSales', 0, 1000000000))
+        && isValidNumber(data, 'taxRate', 0, 100)
+        && isValidNumber(data, 'subtotal', 0, 1000000000)
+        && isValidNumber(data, 'taxAmount', 0, 1000000000)
+        && isValidNumber(data, 'total', 0, 1000000000)
+        && data.paymentMethod in ['Bank Transfer', 'Card', 'Cash', 'Mobile Money', 'Check']
+        && data.status in ['Paid', 'Pending', 'Overdue']
+        && isOptStr(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data, ownerId) {
+      let allowedKeys = [
+        'ownerId', 'refNo', 'date', 'vendor', 'category',
+        'description', 'amount', 'paymentMethod', 'status', 'notes',
+        'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerId', 'refNo', 'date', 'vendor', 'category',
+        'description', 'amount', 'paymentMethod', 'status',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isReqStr(data, 'refNo', 1, 40)
+        && isReqStr(data, 'date', 4, 20)
+        && isReqStr(data, 'vendor', 1, 120)
+        && isReqStr(data, 'category', 1, 60)
+        && isReqStr(data, 'description', 1, 200)
+        && isValidNumber(data, 'amount', 0, 1000000000)
+        && data.paymentMethod in ['Bank Transfer', 'Corporate Card', 'Cash', 'Mobile Money', 'Check']
+        && data.status in ['Paid', 'Pending', 'Scheduled']
+        && isOptStr(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventory(data, ownerId) {
+      let allowedKeys = [
+        'ownerId', 'sku', 'name', 'category', 'supplier', 'unit',
+        'quantity', 'reorderLevel', 'unitCost', 'sellingPrice',
+        'stockValue', 'location', 'status', 'notes',
+        'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerId', 'sku', 'name', 'category', 'unit',
+        'quantity', 'reorderLevel', 'unitCost', 'sellingPrice',
+        'stockValue', 'status', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isReqStr(data, 'sku', 1, 40)
+        && isReqStr(data, 'name', 1, 120)
+        && isReqStr(data, 'category', 1, 60)
+        && isOptStr(data, 'supplier', 120)
+        && isReqStr(data, 'unit', 1, 30)
+        && isValidNumber(data, 'quantity', 0, 100000000)
+        && isValidNumber(data, 'reorderLevel', 0, 100000000)
+        && isValidNumber(data, 'unitCost', 0, 100000000)
+        && isValidNumber(data, 'sellingPrice', 0, 100000000)
+        && isValidNumber(data, 'stockValue', 0, 1000000000)
+        && isOptStr(data, 'location', 80)
+        && data.status in ['In Stock', 'Low Stock', 'Out of Stock']
+        && isOptStr(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data, ownerId) {
+      let allowedKeys = [
+        'ownerId', 'code', 'name', 'company', 'email', 'phone',
+        'location', 'segment', 'status', 'notes',
+        'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerId', 'code', 'name', 'segment', 'status',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isReqStr(data, 'code', 1, 40)
+        && isReqStr(data, 'name', 1, 120)
+        && isOptStr(data, 'company', 120)
+        && isOptStr(data, 'email', 120)
+        && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'location', 120)
+        && data.segment in ['Enterprise', 'SMB', 'Retail', 'Partner']
+        && data.status in ['Active', 'Lead', 'Inactive']
+        && isOptStr(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data, ownerId) {
+      let allowedKeys = [
+        'ownerId', 'code', 'name', 'contactPerson', 'email', 'phone',
+        'location', 'category', 'status', 'notes',
+        'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerId', 'code', 'name', 'status',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isReqStr(data, 'code', 1, 40)
+        && isReqStr(data, 'name', 1, 120)
+        && isOptStr(data, 'contactPerson', 120)
+        && isOptStr(data, 'email', 120)
+        && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'location', 120)
+        && isOptStr(data, 'category', 60)
+        && data.status in ['Active', 'Inactive']
+        && isOptStr(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaff(data, ownerId) {
+      let allowedKeys = [
+        'ownerId', 'employeeCode', 'fullName', 'role', 'department',
+        'email', 'phone', 'payRate', 'payFrequency', 'startDate',
+        'status', 'notes', 'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerId', 'employeeCode', 'fullName', 'role', 'department',
+        'payRate', 'payFrequency', 'status', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isReqStr(data, 'employeeCode', 1, 40)
+        && isReqStr(data, 'fullName', 1, 120)
+        && isReqStr(data, 'role', 1, 80)
+        && isReqStr(data, 'department', 1, 60)
+        && isOptStr(data, 'email', 120)
+        && isOptStr(data, 'phone', 40)
+        && isValidNumber(data, 'payRate', 0, 100000000)
+        && data.payFrequency in ['Monthly', 'Bi-Weekly', 'Hourly']
+        && isOptStr(data, 'startDate', 20)
+        && data.status in ['Active', 'On Leave', 'Inactive']
+        && isOptStr(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPurchase(data, ownerId) {
+      let allowedKeys = [
+        'ownerId', 'purchaseNo', 'date', 'supplier', 'itemId', 'sku',
+        'itemName', 'category', 'unit', 'quantity', 'unitCost', 'totalCost',
+        'paymentMethod', 'status', 'notes', 'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerId', 'purchaseNo', 'date', 'supplier', 'itemId', 'sku',
+        'itemName', 'category', 'unit', 'quantity', 'unitCost', 'totalCost',
+        'paymentMethod', 'status', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isReqStr(data, 'purchaseNo', 1, 40)
+        && isReqStr(data, 'date', 4, 20)
+        && isReqStr(data, 'supplier', 1, 120)
+        && data.itemId is string
+        && isValidId(data.itemId)
+        && isReqStr(data, 'sku', 1, 40)
+        && isReqStr(data, 'itemName', 1, 120)
+        && isReqStr(data, 'category', 1, 60)
+        && isReqStr(data, 'unit', 1, 30)
+        && isValidNumber(data, 'quantity', 0, 100000000)
+        && isValidNumber(data, 'unitCost', 0, 100000000)
+        && isValidNumber(data, 'totalCost', 0, 1000000000)
+        && data.paymentMethod in ['Bank Transfer', 'Corporate Card', 'Cash', 'Mobile Money', 'Check']
+        && data.status in ['Received', 'Ordered', 'Cancelled']
+        && isOptStr(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPosReceipt(data, ownerId) {
+      let allowedKeys = [
+        'ownerId', 'receiptNo', 'date', 'time', 'customerName', 'buyerTin',
+        'cashierName', 'cashierRole', 'itemsSummary', 'itemsCount', 'lineItems',
+        'subtotal', 'discount', 'vatMode', 'vatAmount', 'total',
+        'amountTendered', 'changeDue', 'paymentMethod', 'paymentRef',
+        'momoPhone', 'momoStatus', 'efrisStatus', 'efrisFdn',
+        'efrisVerificationCode', 'efrisQrData', 'saleId', 'saleIds',
+        'inventoryDeducted', 'status', 'stockRestored', 'stockRestoredAt',
+        'notes', 'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerId', 'receiptNo', 'date', 'customerName', 'cashierName',
+        'itemsSummary', 'itemsCount', 'subtotal', 'discount', 'vatMode',
+        'vatAmount', 'total', 'amountTendered', 'changeDue', 'paymentMethod',
+        'momoStatus', 'efrisStatus', 'status', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isReqStr(data, 'receiptNo', 1, 40)
+        && isReqStr(data, 'date', 4, 20)
+        && isOptStr(data, 'time', 20)
+        && isReqStr(data, 'customerName', 1, 120)
+        && isOptStr(data, 'buyerTin', 40)
+        && isReqStr(data, 'cashierName', 1, 100)
+        && isOptStr(data, 'cashierRole', 40)
+        && isReqStr(data, 'itemsSummary', 1, 500)
+        && isValidNumber(data, 'itemsCount', 0, 1000000)
+        && (!('lineItems' in data) || (data.lineItems is list && data.lineItems.size() <= 200))
+        && isValidNumber(data, 'subtotal', 0, 1000000000)
+        && isValidNumber(data, 'discount', 0, 1000000000)
+        && data.vatMode in ['Standard 18%', 'Zero-Rated 0%', 'Exempt']
+        && isValidNumber(data, 'vatAmount', 0, 1000000000)
+        && isValidNumber(data, 'total', 0, 1000000000)
+        && isValidNumber(data, 'amountTendered', 0, 1000000000)
+        && isValidNumber(data, 'changeDue', 0, 1000000000)
+        && data.paymentMethod in ['Cash', 'MTN MoMo', 'Airtel Money', 'Bank Transfer', 'Split', 'Credit']
+        && isOptStr(data, 'paymentRef', 80)
+        && isOptStr(data, 'momoPhone', 30)
+        && data.momoStatus in ['Confirmed', 'Pending', 'Not Applicable', 'Failed']
+        && data.efrisStatus in ['Fiscalized', 'Pending', 'Failed', 'Voided']
+        && isOptStr(data, 'efrisFdn', 40)
+        && isOptStr(data, 'efrisVerificationCode', 40)
+        && isOptStr(data, 'efrisQrData', 220)
+        && isOptStr(data, 'saleId', 128)
+        && (!('saleIds' in data) || (data.saleIds is list && data.saleIds.size() <= 200))
+        && isOptBool(data, 'inventoryDeducted')
+        && data.status in ['Completed', 'Pending', 'Refunded', 'Voided']
+        && isOptBool(data, 'stockRestored')
+        && isOptStr(data, 'stockRestoredAt', 20)
+        && isOptStr(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPosAccountEntry(data, ownerId) {
+      let allowedKeys = [
+        'ownerId', 'refNo', 'date', 'account', 'counterAccount',
+        'entryType', 'amount', 'direction', 'description',
+        'operatorName', 'status', 'notes', 'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerId', 'refNo', 'date', 'account', 'entryType', 'amount',
+        'direction', 'description', 'status', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isReqStr(data, 'refNo', 1, 40)
+        && isReqStr(data, 'date', 4, 20)
+        && data.account in ['Cash Drawer', 'MTN MoMo Wallet', 'Airtel Money Wallet', 'Bank Account']
+        && isOptStr(data, 'counterAccount', 40)
+        && data.entryType in ['Sale In', 'Expense Out', 'Deposit / Float', 'Withdrawal / Drop', 'Transfer', 'Refund Out', 'Shift Close', 'Credit Repayment', 'Capital In']
+        && isValidNumber(data, 'amount', 0, 1000000000)
+        && data.direction in ['In', 'Out']
+        && isReqStr(data, 'description', 1, 200)
+        && isOptStr(data, 'operatorName', 100)
+        && data.status in ['Posted', 'Pending', 'Reconciled']
+        && isOptStr(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPosUser(data, ownerId) {
+      let allowedKeys = [
+        'ownerId', 'username', 'fullName', 'role', 'phone', 'branch',
+        'pinHash', 'canSell', 'canDiscount', 'canFiscalize', 'canRefund',
+        'canManageStock', 'canViewAccounts', 'canManageUsers',
+        'status', 'notes', 'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerId', 'username', 'fullName', 'role', 'pinHash',
+        'canSell', 'canDiscount', 'canFiscalize', 'canRefund',
+        'canManageStock', 'canViewAccounts', 'canManageUsers',
+        'status', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isReqStr(data, 'username', 1, 40)
+        && isReqStr(data, 'fullName', 1, 100)
+        && data.role in ['Owner', 'Manager', 'Cashier', 'Accountant']
+        && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'branch', 80)
+        && isReqStr(data, 'pinHash', 4, 128)
+        && isBoolField(data, 'canSell')
+        && isBoolField(data, 'canDiscount')
+        && isBoolField(data, 'canFiscalize')
+        && isBoolField(data, 'canRefund')
+        && isBoolField(data, 'canManageStock')
+        && isBoolField(data, 'canViewAccounts')
+        && isBoolField(data, 'canManageUsers')
+        && data.status in ['Active', 'Suspended']
+        && isOptStr(data, 'notes', 240)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerCredit(data, ownerId) {
+      let allowedKeys = [
+        'ownerId', 'creditRef', 'date', 'dueDate', 'customerName',
+        'customerPhone', 'receiptId', 'receiptNo', 'itemsSummary',
+        'originalAmount', 'paidAmount', 'balance', 'status',
+        'lastPaymentDate', 'notes', 'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerId', 'creditRef', 'date', 'customerName',
+        'originalAmount', 'paidAmount', 'balance', 'status',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isReqStr(data, 'creditRef', 1, 40)
+        && isReqStr(data, 'date', 4, 20)
+        && isOptStr(data, 'dueDate', 20)
+        && isReqStr(data, 'customerName', 1, 120)
+        && isOptStr(data, 'customerPhone', 40)
+        && isOptStr(data, 'receiptId', 128)
+        && isOptStr(data, 'receiptNo', 40)
+        && isOptStr(data, 'itemsSummary', 500)
+        && isValidNumber(data, 'originalAmount', 0, 1000000000)
+        && isValidNumber(data, 'paidAmount', 0, 1000000000)
+        && isValidNumber(data, 'balance', 0, 1000000000)
+        && data.status in ['Open', 'Partial', 'Paid', 'Overdue']
+        && isOptStr(data, 'lastPaymentDate', 20)
+        && isOptStr(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOnlineOrder(data, ownerId) {
+      let allowedKeys = [
+        'ownerId', 'orderNo', 'date', 'customerName', 'customerPhone',
+        'customerEmail', 'deliveryLocation', 'channel', 'itemDescription',
+        'quantity', 'unitPrice', 'total', 'status', 'paymentStatus',
+        'paymentMethod', 'paymentRef', 'refundAmount', 'refundDate',
+        'refundReason', 'notes', 'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'ownerId', 'orderNo', 'date', 'customerName', 'channel',
+        'itemDescription', 'quantity', 'unitPrice', 'total', 'status',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isReqStr(data, 'orderNo', 1, 40)
+        && isReqStr(data, 'date', 4, 20)
+        && isReqStr(data, 'customerName', 1, 120)
+        && isOptStr(data, 'customerPhone', 40)
+        && isOptStr(data, 'customerEmail', 120)
+        && isOptStr(data, 'deliveryLocation', 120)
+        && data.channel in ['WhatsApp', 'Email', 'TikTok', 'Online Web Form', 'Direct']
+        && isReqStr(data, 'itemDescription', 1, 200)
+        && isValidNumber(data, 'quantity', 0, 100000000)
+        && isValidNumber(data, 'unitPrice', 0, 100000000)
+        && isValidNumber(data, 'total', 0, 1000000000)
+        && data.status in ['Pending', 'Confirmed', 'Completed', 'Cancelled']
+        && (!('paymentStatus' in data) || data.paymentStatus in ['Unpaid', 'Paid Online', 'Refunded'])
+        && (!('paymentMethod' in data) || data.paymentMethod in ['MTN MoMo', 'Airtel Money', 'Bank Transfer', 'Card', 'None'])
+        && isOptStr(data, 'paymentRef', 50)
+        && (!('refundAmount' in data) || isValidNumber(data, 'refundAmount', 0, 1000000000))
+        && isOptStr(data, 'refundDate', 20)
+        && isOptStr(data, 'refundReason', 300)
+        && isOptStr(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Collection Rules: Workspaces & Workbook Sheets
+    // ---------------------------------------------------------
+    match /workspaces/{ownerId} {
+      allow get: if isValidId(ownerId) && isOwner(ownerId);
+      allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isValidId(ownerId)
+        && isOwner(ownerId)
+        && isValidBusinessProfile(incoming(), ownerId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidBusinessProfile(incoming(), ownerId)
+        && isValidId(ownerId)
+        && isOwner(ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'businessName', 'tradingName', 'tagline', 'industry',
+            'businessType', 'registrationNumber', 'taxId', 'currency',
+            'streetAddress', 'city', 'stateRegion', 'postalCode', 'country',
+            'phone', 'email', 'website', 'businessHours', 'foundedYear',
+            'ownerName', 'bankInfo', 'invoiceTerms', 'operatingStatus',
+            'sampleLoaded', 'openingCashBalance', 'openingCashDate', 'updatedAt'
+          ])
+          || (
+            incoming().sampleLoaded == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['sampleLoaded', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(ownerId) && isOwner(ownerId);
+
+      // Sheet: Sales & Invoices
+      match /sales/{saleId} {
+        allow get: if isValidId(ownerId) && isValidId(saleId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(ownerId)
+          && isValidId(saleId)
+          && isOwner(ownerId)
+          && isValidSale(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(ownerId);
+
+        allow update: if isValidSale(incoming(), ownerId)
+          && isValidId(ownerId)
+          && isValidId(saleId)
+          && isOwner(ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'invoiceNo', 'date', 'customerName', 'itemDescription',
+              'category', 'quantity', 'unitPrice', 'unitCost', 'costOfSales',
+              'taxRate', 'subtotal', 'taxAmount', 'total', 'paymentMethod',
+              'status', 'notes', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(ownerId) && isValidId(saleId) && isOwner(ownerId);
+      }
+
+      // Sheet: Expenses & Bills
+      match /expenses/{expenseId} {
+        allow get: if isValidId(ownerId) && isValidId(expenseId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(ownerId)
+          && isValidId(expenseId)
+          && isOwner(ownerId)
+          && isValidExpense(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(ownerId);
+
+        allow update: if isValidExpense(incoming(), ownerId)
+          && isValidId(ownerId)
+          && isValidId(expenseId)
+          && isOwner(ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'refNo', 'date', 'vendor', 'category', 'description',
+              'amount', 'paymentMethod', 'status', 'notes', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(ownerId) && isValidId(expenseId) && isOwner(ownerId);
+      }
+
+      // Sheet: Inventory & Stock
+      match /inventory/{itemId} {
+        allow get: if isValidId(ownerId) && isValidId(itemId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(ownerId)
+          && isValidId(itemId)
+          && isOwner(ownerId)
+          && isValidInventory(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(ownerId);
+
+        allow update: if isValidInventory(incoming(), ownerId)
+          && isValidId(ownerId)
+          && isValidId(itemId)
+          && isOwner(ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'sku', 'name', 'category', 'supplier', 'unit',
+              'quantity', 'reorderLevel', 'unitCost', 'sellingPrice',
+              'stockValue', 'location', 'status', 'notes', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'quantity', 'unitCost', 'supplier', 'stockValue', 'status', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'quantity', 'stockValue', 'status', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isValidId(ownerId) && isValidId(itemId) && isOwner(ownerId);
+      }
+
+      // Sheet: Customers & Clients
+      match /customers/{customerId} {
+        allow get: if isValidId(ownerId) && isValidId(customerId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(ownerId)
+          && isValidId(customerId)
+          && isOwner(ownerId)
+          && isValidCustomer(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(ownerId);
+
+        allow update: if isValidCustomer(incoming(), ownerId)
+          && isValidId(ownerId)
+          && isValidId(customerId)
+          && isOwner(ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'code', 'name', 'company', 'email', 'phone',
+              'location', 'segment', 'status', 'notes', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(ownerId) && isValidId(customerId) && isOwner(ownerId);
+      }
+
+      // Sheet: Suppliers Directory (auto-synced with Stock Purchases & Inventory)
+      match /suppliers/{supplierId} {
+        allow get: if isValidId(ownerId) && isValidId(supplierId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(ownerId)
+          && isValidId(supplierId)
+          && isOwner(ownerId)
+          && isValidSupplier(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(ownerId);
+
+        allow update: if isValidSupplier(incoming(), ownerId)
+          && isValidId(ownerId)
+          && isValidId(supplierId)
+          && isOwner(ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'code', 'name', 'contactPerson', 'email', 'phone',
+              'location', 'category', 'status', 'notes', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(ownerId) && isValidId(supplierId) && isOwner(ownerId);
+      }
+
+      // Sheet: Team & Payroll
+      match /staff/{staffId} {
+        allow get: if isValidId(ownerId) && isValidId(staffId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(ownerId)
+          && isValidId(staffId)
+          && isOwner(ownerId)
+          && isValidStaff(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(ownerId);
+
+        allow update: if isValidStaff(incoming(), ownerId)
+          && isValidId(ownerId)
+          && isValidId(staffId)
+          && isOwner(ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'employeeCode', 'fullName', 'role', 'department',
+              'email', 'phone', 'payRate', 'payFrequency', 'startDate',
+              'status', 'notes', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(ownerId) && isValidId(staffId) && isOwner(ownerId);
+      }
+
+      // Sheet: Stock Purchases (linked directly to Inventory & Stock)
+      match /purchases/{purchaseId} {
+        allow get: if isValidId(ownerId) && isValidId(purchaseId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(ownerId)
+          && isValidId(purchaseId)
+          && isOwner(ownerId)
+          && isValidPurchase(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(ownerId);
+
+        allow update: if isValidPurchase(incoming(), ownerId)
+          && isValidId(ownerId)
+          && isValidId(purchaseId)
+          && isOwner(ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'purchaseNo', 'date', 'supplier', 'itemId', 'sku', 'itemName',
+              'category', 'unit', 'quantity', 'unitCost', 'totalCost',
+              'paymentMethod', 'status', 'notes', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(ownerId) && isValidId(purchaseId) && isOwner(ownerId);
+      }
+
+      // POS: Receipts (EFRIS & Mobile Money)
+      match /pos_receipts/{receiptId} {
+        allow get: if isValidId(ownerId) && isValidId(receiptId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(ownerId)
+          && isValidId(receiptId)
+          && isOwner(ownerId)
+          && isValidPosReceipt(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(ownerId);
+
+        allow update: if isValidPosReceipt(incoming(), ownerId)
+          && isValidId(ownerId)
+          && isValidId(receiptId)
+          && isOwner(ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'efrisStatus', 'efrisFdn', 'efrisVerificationCode', 'efrisQrData', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'momoStatus', 'paymentRef', 'status', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'efrisStatus', 'notes', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'efrisStatus', 'stockRestored', 'stockRestoredAt', 'notes', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'customerName', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'efrisStatus', 'momoStatus', 'paymentRef', 'stockRestored', 'stockRestoredAt', 'notes', 'customerName', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'receiptNo', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isValidId(ownerId) && isValidId(receiptId) && isOwner(ownerId);
+      }
+
+      // POS: Accounts & Cashbook Ledger
+      match /pos_accounts/{entryId} {
+        allow get: if isValidId(ownerId) && isValidId(entryId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(ownerId)
+          && isValidId(entryId)
+          && isOwner(ownerId)
+          && isValidPosAccountEntry(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(ownerId);
+
+        allow update: if isValidPosAccountEntry(incoming(), ownerId)
+          && isValidId(ownerId)
+          && isValidId(entryId)
+          && isOwner(ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'notes', 'description', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'refNo', 'description', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isValidId(ownerId) && isValidId(entryId) && isOwner(ownerId);
+      }
+
+      // POS: Terminal Users & Roles
+      match /pos_users/{userId} {
+        allow get: if isValidId(ownerId) && isValidId(userId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(ownerId)
+          && isValidId(userId)
+          && isOwner(ownerId)
+          && isValidPosUser(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(ownerId);
+
+        allow update: if isValidPosUser(incoming(), ownerId)
+          && isValidId(ownerId)
+          && isValidId(userId)
+          && isOwner(ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'username', 'fullName', 'role', 'phone', 'branch', 'pinHash',
+              'canSell', 'canDiscount', 'canFiscalize', 'canRefund',
+              'canManageStock', 'canViewAccounts', 'canManageUsers',
+              'status', 'notes', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(ownerId) && isValidId(userId) && isOwner(ownerId);
+      }
+
+      // POS: Customer Credit & Debtors Ledger (ekyapa)
+      match /customer_credits/{creditId} {
+        allow get: if isValidId(ownerId) && isValidId(creditId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(ownerId)
+          && isValidId(creditId)
+          && isOwner(ownerId)
+          && isValidCustomerCredit(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(ownerId);
+
+        allow update: if isValidCustomerCredit(incoming(), ownerId)
+          && isValidId(ownerId)
+          && isValidId(creditId)
+          && isOwner(ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'paidAmount', 'balance', 'status', 'lastPaymentDate', 'notes', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'dueDate', 'customerPhone', 'notes', 'status', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'customerName', 'customerPhone', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'receiptNo', 'notes', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isValidId(ownerId) && isValidId(creditId) && isOwner(ownerId);
+      }
+
+      // Online Orders & Queries (WhatsApp, Email, TikTok, Web Form)
+      match /online_orders/{orderId} {
+        allow get: if isValidId(ownerId) && isValidId(orderId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(ownerId)
+          && isValidId(orderId)
+          && isOwner(ownerId)
+          && isValidOnlineOrder(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(ownerId);
+
+        allow update: if isValidOnlineOrder(incoming(), ownerId)
+          && isValidId(ownerId)
+          && isValidId(orderId)
+          && isOwner(ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'orderNo', 'date', 'customerName', 'customerPhone', 'customerEmail',
+            'deliveryLocation', 'channel', 'itemDescription', 'quantity',
+            'unitPrice', 'total', 'status', 'paymentStatus', 'paymentMethod',
+            'paymentRef', 'refundAmount', 'refundDate', 'refundReason',
+            'notes', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(ownerId) && isValidId(orderId) && isOwner(ownerId);
+      }
+    }
+  }
+}

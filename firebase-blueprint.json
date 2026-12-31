@@ -1,0 +1,414 @@
+{
+  "entities": {
+    "BusinessProfile": {
+      "title": "BusinessProfile",
+      "description": "Core business identity, location, registration, contact, and financial profile shown on the dashboard and workbook headers.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tradingName": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 180 },
+        "industry": { "type": "string", "maxLength": 80 },
+        "businessType": { "type": "string", "maxLength": 60 },
+        "registrationNumber": { "type": "string", "maxLength": 60 },
+        "taxId": { "type": "string", "maxLength": 60 },
+        "currency": { "type": "string", "enum": ["UGX", "USD", "EUR", "GBP", "KES", "CAD", "AUD", "ZAR", "NGN", "INR"] },
+        "streetAddress": { "type": "string", "maxLength": 160 },
+        "city": { "type": "string", "maxLength": 80 },
+        "stateRegion": { "type": "string", "maxLength": 80 },
+        "postalCode": { "type": "string", "maxLength": 24 },
+        "country": { "type": "string", "maxLength": 80 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 120 },
+        "website": { "type": "string", "maxLength": 160 },
+        "businessHours": { "type": "string", "maxLength": 120 },
+        "foundedYear": { "type": "string", "maxLength": 10 },
+        "ownerName": { "type": "string", "maxLength": 100 },
+        "bankInfo": { "type": "string", "maxLength": 160 },
+        "invoiceTerms": { "type": "string", "maxLength": 200 },
+        "operatingStatus": { "type": "string", "enum": ["Open", "By Appointment", "Seasonal", "Closed"] },
+        "sampleLoaded": { "type": "boolean" },
+        "openingCashBalance": { "type": "number", "description": "Initial opening cash balance as of start of business." },
+        "openingCashDate": { "type": "string", "maxLength": 20, "description": "Optional ISO start-of-business date (YYYY-MM-DD) for initial opening cash balance." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessName", "currency", "operatingStatus", "sampleLoaded", "createdAt", "updatedAt"]
+    },
+    "SaleRecord": {
+      "title": "SaleRecord",
+      "description": "Individual sales invoice or revenue transaction row entered through the Sales sheet form.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "date": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "itemDescription": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "quantity": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "costOfSales": { "type": "number" },
+        "taxRate": { "type": "number" },
+        "subtotal": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "total": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["Bank Transfer", "Card", "Cash", "Mobile Money", "Check"] },
+        "status": { "type": "string", "enum": ["Paid", "Pending", "Overdue"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "invoiceNo", "date", "customerName", "itemDescription", "category", "quantity", "unitPrice", "taxRate", "subtotal", "taxAmount", "total", "paymentMethod", "status", "createdAt", "updatedAt"]
+    },
+    "ExpenseRecord": {
+      "title": "ExpenseRecord",
+      "description": "Business operating expense or bill recorded in the Expenses sheet.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "refNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "date": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "vendor": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["Bank Transfer", "Corporate Card", "Cash", "Mobile Money", "Check"] },
+        "status": { "type": "string", "enum": ["Paid", "Pending", "Scheduled"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "refNo", "date", "vendor", "category", "description", "amount", "paymentMethod", "status", "createdAt", "updatedAt"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Product or stock SKU tracked in the Inventory sheet.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "quantity": { "type": "number" },
+        "reorderLevel": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "stockValue": { "type": "number" },
+        "location": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["In Stock", "Low Stock", "Out of Stock"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "sku", "name", "category", "unit", "quantity", "reorderLevel", "unitCost", "sellingPrice", "stockValue", "status", "createdAt", "updatedAt"]
+    },
+    "CustomerRecord": {
+      "title": "CustomerRecord",
+      "description": "Customer or client directory entry managed in the Customers sheet.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "company": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "location": { "type": "string", "maxLength": 120 },
+        "segment": { "type": "string", "enum": ["Enterprise", "SMB", "Retail", "Partner"] },
+        "status": { "type": "string", "enum": ["Active", "Lead", "Inactive"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "code", "name", "segment", "status", "createdAt", "updatedAt"]
+    },
+    "SupplierRecord": {
+      "title": "SupplierRecord",
+      "description": "Supplier or farm source directory entry auto-synced from Stock Purchases and Inventory entries.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "contactPerson": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "location": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["Active", "Inactive"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "code", "name", "status", "createdAt", "updatedAt"]
+    },
+    "StaffRecord": {
+      "title": "StaffRecord",
+      "description": "Employee directory and payroll record tracked in the Team & Payroll sheet.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employeeCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "payRate": { "type": "number" },
+        "payFrequency": { "type": "string", "enum": ["Monthly", "Bi-Weekly", "Hourly"] },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Active", "On Leave", "Inactive"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "employeeCode", "fullName", "role", "department", "payRate", "payFrequency", "status", "createdAt", "updatedAt"]
+    },
+    "PurchaseRecord": {
+      "title": "PurchaseRecord",
+      "description": "Stock purchase order or grain restock delivery linked directly to an Inventory SKU.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "purchaseNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "date": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "supplier": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "quantity": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["Bank Transfer", "Corporate Card", "Cash", "Mobile Money", "Check"] },
+        "status": { "type": "string", "enum": ["Received", "Ordered", "Cancelled"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "purchaseNo", "date", "supplier", "itemId", "sku", "itemName", "category", "unit", "quantity", "unitCost", "totalCost", "paymentMethod", "status", "createdAt", "updatedAt"]
+    },
+    "PosReceipt": {
+      "title": "PosReceipt",
+      "description": "Point-of-sale checkout receipt with Ugandan URA EFRIS fiscalization metadata and MTN MoMo / Airtel Money tracking.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiptNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "date": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "time": { "type": "string", "maxLength": 20 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "buyerTin": { "type": "string", "maxLength": 40 },
+        "cashierName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "cashierRole": { "type": "string", "maxLength": 40 },
+        "itemsSummary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "itemsCount": { "type": "number" },
+        "lineItems": { "type": "array", "description": "Structured cart line items persisted for exact stock restoration on legacy receipts." },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "vatMode": { "type": "string", "enum": ["Standard 18%", "Zero-Rated 0%", "Exempt"] },
+        "vatAmount": { "type": "number" },
+        "total": { "type": "number" },
+        "amountTendered": { "type": "number" },
+        "changeDue": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "MTN MoMo", "Airtel Money", "Bank Transfer", "Split", "Credit"] },
+        "paymentRef": { "type": "string", "maxLength": 80 },
+        "momoPhone": { "type": "string", "maxLength": 30 },
+        "momoStatus": { "type": "string", "enum": ["Confirmed", "Pending", "Not Applicable", "Failed"] },
+        "efrisStatus": { "type": "string", "enum": ["Fiscalized", "Pending", "Failed", "Voided"] },
+        "efrisFdn": { "type": "string", "maxLength": 40 },
+        "efrisVerificationCode": { "type": "string", "maxLength": 40 },
+        "efrisQrData": { "type": "string", "maxLength": 220 },
+        "saleId": { "type": "string", "maxLength": 128 },
+        "saleIds": { "type": "array", "description": "IDs of all SaleRecord rows created by this POS checkout." },
+        "inventoryDeducted": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["Completed", "Pending", "Refunded", "Voided"] },
+        "stockRestored": { "type": "boolean" },
+        "stockRestoredAt": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "receiptNo", "date", "customerName", "cashierName",
+        "itemsSummary", "itemsCount", "subtotal", "discount", "vatMode",
+        "vatAmount", "total", "amountTendered", "changeDue", "paymentMethod",
+        "momoStatus", "efrisStatus", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "PosAccountEntry": {
+      "title": "PosAccountEntry",
+      "description": "Cashbook, till shift, Mobile Money wallet, and bank ledger entry for Ugandan POS accounts.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "refNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "date": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "account": { "type": "string", "enum": ["Cash Drawer", "MTN MoMo Wallet", "Airtel Money Wallet", "Bank Account"] },
+        "counterAccount": { "type": "string", "maxLength": 40 },
+        "entryType": { "type": "string", "enum": ["Sale In", "Expense Out", "Deposit / Float", "Withdrawal / Drop", "Transfer", "Refund Out", "Shift Close", "Credit Repayment", "Capital In"] },
+        "amount": { "type": "number" },
+        "direction": { "type": "string", "enum": ["In", "Out"] },
+        "description": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "operatorName": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["Posted", "Pending", "Reconciled"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "refNo", "date", "account", "entryType", "amount",
+        "direction", "description", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "PosUser": {
+      "title": "PosUser",
+      "description": "POS terminal operator with Ugandan retail role, permissions, and hashed 4-digit PIN.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["Owner", "Manager", "Cashier", "Accountant"] },
+        "phone": { "type": "string", "maxLength": 40 },
+        "branch": { "type": "string", "maxLength": 80 },
+        "pinHash": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "canSell": { "type": "boolean" },
+        "canDiscount": { "type": "boolean" },
+        "canFiscalize": { "type": "boolean" },
+        "canRefund": { "type": "boolean" },
+        "canManageStock": { "type": "boolean" },
+        "canViewAccounts": { "type": "boolean" },
+        "canManageUsers": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["Active", "Suspended"] },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "username", "fullName", "role", "pinHash",
+        "canSell", "canDiscount", "canFiscalize", "canRefund",
+        "canManageStock", "canViewAccounts", "canManageUsers",
+        "status", "createdAt", "updatedAt"
+      ]
+    },
+    "CustomerCredit": {
+      "title": "CustomerCredit",
+      "description": "Customer credit / debtor balance record (ekyapa) created from credit sales or manual entries and settled via partial or full repayments.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creditRef": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "date": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "receiptId": { "type": "string", "maxLength": 128 },
+        "receiptNo": { "type": "string", "maxLength": 40 },
+        "itemsSummary": { "type": "string", "maxLength": 500 },
+        "originalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "balance": { "type": "number" },
+        "status": { "type": "string", "enum": ["Open", "Partial", "Paid", "Overdue"] },
+        "lastPaymentDate": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "creditRef", "date", "customerName", "originalAmount",
+        "paidAmount", "balance", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "OnlineOrderRecord": {
+      "title": "OnlineOrderRecord",
+      "description": "Online customer order or query received via WhatsApp, Email, TikTok, or Online Web Form.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "date": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "customerEmail": { "type": "string", "maxLength": 120 },
+        "deliveryLocation": { "type": "string", "maxLength": 120 },
+        "channel": { "type": "string", "enum": ["WhatsApp", "Email", "TikTok", "Online Web Form", "Direct"] },
+        "itemDescription": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "quantity": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "total": { "type": "number" },
+        "status": { "type": "string", "enum": ["Pending", "Confirmed", "Completed", "Cancelled"] },
+        "paymentStatus": { "type": "string", "enum": ["Unpaid", "Paid Online", "Refunded"] },
+        "paymentMethod": { "type": "string", "enum": ["MTN MoMo", "Airtel Money", "Bank Transfer", "Card", "None"] },
+        "paymentRef": { "type": "string", "maxLength": 50 },
+        "refundAmount": { "type": "number" },
+        "refundDate": { "type": "string", "maxLength": 20 },
+        "refundReason": { "type": "string", "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "orderNo", "date", "customerName", "channel", "itemDescription", "quantity", "unitPrice", "total", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/workspaces/{ownerId}": {
+      "schema": { "$ref": "#/entities/BusinessProfile" },
+      "description": "Owner-private business profile and metadata powering the dashboard header and sheet branding."
+    },
+    "/workspaces/{ownerId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/SaleRecord" },
+      "description": "Owner-private sales invoices and transactions ledger."
+    },
+    "/workspaces/{ownerId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseRecord" },
+      "description": "Owner-private business expenses and vendor bills ledger."
+    },
+    "/workspaces/{ownerId}/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Owner-private products and stock level sheet."
+    },
+    "/workspaces/{ownerId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/CustomerRecord" },
+      "description": "Owner-private customer and client directory sheet."
+    },
+    "/workspaces/{ownerId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/SupplierRecord" },
+      "description": "Owner-private supplier directory auto-populated from Stock Purchases and Inventory entries."
+    },
+    "/workspaces/{ownerId}/staff/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffRecord" },
+      "description": "Owner-private staff directory and payroll sheet."
+    },
+    "/workspaces/{ownerId}/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/PurchaseRecord" },
+      "description": "Owner-private stock purchase ledger linked directly to inventory SKUs."
+    },
+    "/workspaces/{ownerId}/pos_receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/PosReceipt" },
+      "description": "Owner-private POS checkout receipts with URA EFRIS fiscal data and MTN MoMo / Airtel Money tracking."
+    },
+    "/workspaces/{ownerId}/pos_accounts/{entryId}": {
+      "schema": { "$ref": "#/entities/PosAccountEntry" },
+      "description": "Owner-private POS cashbook, cash drawer, Mobile Money wallets, and bank ledger entries."
+    },
+    "/workspaces/{ownerId}/pos_users/{userId}": {
+      "schema": { "$ref": "#/entities/PosUser" },
+      "description": "Owner-private POS operator accounts, roles, permissions, and hashed terminal PINs."
+    },
+    "/workspaces/{ownerId}/customer_credits/{creditId}": {
+      "schema": { "$ref": "#/entities/CustomerCredit" },
+      "description": "Owner-private customer credit balances (debtors ledger) with partial/full repayment tracking."
+    },
+    "/workspaces/{ownerId}/online_orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OnlineOrderRecord" },
+      "description": "Owner-private online customer orders and queries received via WhatsApp, Email, TikTok, or Web Form."
+    }
+  }
+}

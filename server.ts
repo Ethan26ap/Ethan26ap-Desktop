@@ -1,0 +1,682 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GoogleGenAI } from '@google/genai';
+import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  createLedgerEntryForFirebaseUid,
+  deleteLedgerEntryForFirebaseUid,
+  getLedgerEntriesForFirebaseUid,
+  getOrCreateUser,
+} from './src/db/users.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const isProd = process.env.NODE_ENV === 'production';
+const port = Number(process.env.PORT) || 3000;
+
+interface ChatMessageInput {
+  role?: string;
+  content?: string;
+}
+
+interface InventoryContextItem {
+  sku?: string;
+  name?: string;
+  category?: string;
+  quantity?: number;
+  unit?: string;
+  sellingPrice?: number;
+  reorderLevel?: number;
+  status?: string;
+}
+
+interface OnlineOrderContextItem {
+  orderNo?: string;
+  date?: string;
+  customerName?: string;
+  channel?: string;
+  itemDescription?: string;
+  quantity?: number;
+  total?: number;
+  status?: string;
+  paymentStatus?: string;
+  paymentMethod?: string;
+  paymentRef?: string;
+  refundAmount?: number;
+  refundDate?: string;
+}
+
+interface ProfileContext {
+  businessName?: string;
+  city?: string;
+  country?: string;
+  currency?: string;
+  phone?: string;
+  email?: string;
+  businessHours?: string;
+  operatingStatus?: string;
+  orderFormUrl?: string;
+}
+
+const DEFAULT_ORDER_FORM_URL =
+  'https://docs.google.com/forms/d/e/1FAIpQLSfQJiNCNLzXlXWUApmM-MlhLVSZN5OFYsgCt8HtwGliuKqeFA/viewform';
+
+function sanitizeHttpUrl(raw: string | undefined): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function ensureOrderFormLink(reply: string, orderFormUrl: string): string {
+  const cleanReply = reply.trim();
+  const cleanUrl = sanitizeHttpUrl(orderFormUrl);
+  if (!cleanReply || !cleanUrl) return cleanReply;
+  if (cleanReply.includes(cleanUrl)) return cleanReply;
+  return `${cleanReply}\n\nCustomer Ordering & Booking Form:\n${cleanUrl}`;
+}
+
+function getAiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || !apiKey.trim()) {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey: apiKey.trim(),
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+function formatGeminiError(err: unknown): { status: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err);
+  const low = raw.toLowerCase();
+
+  if (low.includes('api_key_invalid') || low.includes('api key not valid') || low.includes('401')) {
+    return {
+      status: 400,
+      message: 'The configured API key is invalid. Please check Settings > Secrets.',
+    };
+  }
+  if (low.includes('permission_denied') || low.includes('403')) {
+    return {
+      status: 403,
+      message: 'Access to the AI service was denied. Please check your API key in Settings > Secrets.',
+    };
+  }
+  if (low.includes('resource_exhausted') || low.includes('429') || low.includes('quota')) {
+    return {
+      status: 429,
+      message:
+        'The AI service rate limit or quota has been reached. Please wait a moment and try again, or check Settings > Secrets.',
+    };
+  }
+  if (low.includes('not_found') || low.includes('404')) {
+    return {
+      status: 404,
+      message: `The requested AI model could not be found: ${raw}`,
+    };
+  }
+  return {
+    status: 500,
+    message: raw || 'Unexpected error communicating with Ethan.',
+  };
+}
+
+function isRetryableError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    raw.includes('unavailable') ||
+    raw.includes('503') ||
+    raw.includes('502') ||
+    raw.includes('timeout') ||
+    raw.includes('econnreset') ||
+    raw.includes('fetch failed')
+  );
+}
+
+async function createApp() {
+  const app = express();
+  app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, assistant: 'Ethan' });
+  });
+
+  app.get('/api/geocode', async (req, res) => {
+    try {
+      const address = typeof req.query.address === 'string' ? req.query.address.trim() : '';
+      if (!address || address.length < 2 || address.length > 300) {
+        res.status(400).json({ error: 'A valid business address is required.' });
+        return;
+      }
+
+      const apiKey = (
+        process.env.GOOGLE_MAPS_API_KEY ||
+        process.env.VITE_GOOGLE_MAPS_API_KEY ||
+        ''
+      ).trim();
+
+      if (!apiKey) {
+        res.status(503).json({
+          error: 'Google Maps geocoding key is not configured on the server.',
+        });
+        return;
+      }
+
+      const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+      url.searchParams.set('address', address);
+      url.searchParams.set('key', apiKey);
+
+      const response = await fetch(url.toString());
+      if (response.status === 429) {
+        res.status(429).json({
+          error: 'Geocoding quota reached. Please try again later.',
+          status: 'RESOURCE_EXHAUSTED',
+        });
+        return;
+      }
+      if (!response.ok) {
+        res.status(502).json({ error: 'Unable to reach geocoding service.' });
+        return;
+      }
+
+      const payload = (await response.json()) as {
+        status?: string;
+        error_message?: string;
+        results?: Array<{
+          formatted_address?: string;
+          place_id?: string;
+          geometry?: {
+            location?: { lat?: number; lng?: number };
+          };
+        }>;
+      };
+
+      if (payload.status === 'OVER_QUERY_LIMIT') {
+        res.status(429).json({
+          error: payload.error_message || 'Geocoding quota reached. Please try again later.',
+          status: 'RESOURCE_EXHAUSTED',
+        });
+        return;
+      }
+
+      if (payload.status === 'ZERO_RESULTS' || !payload.results?.length) {
+        res.status(404).json({
+          error: 'No map coordinates found for the address in your Business Profile.',
+        });
+        return;
+      }
+
+      if (payload.status !== 'OK') {
+        res.status(502).json({
+          error: payload.error_message || `Geocoding failed (${payload.status || 'UNKNOWN'}).`,
+        });
+        return;
+      }
+
+      const first = payload.results[0];
+      const lat = first.geometry?.location?.lat;
+      const lng = first.geometry?.location?.lng;
+      if (typeof lat !== 'number' || typeof lng !== 'number') {
+        res.status(404).json({ error: 'Coordinates were missing from the geocoding response.' });
+        return;
+      }
+
+      res.json({
+        location: { lat, lng },
+        formattedAddress: first.formatted_address || address,
+        placeId: first.place_id || '',
+      });
+    } catch (error) {
+      console.error('[Geocode Proxy Error]', error);
+      res.status(500).json({ error: 'Failed to look up coordinates for this address.' });
+    }
+  });
+
+  app.get('/api/sql/entries', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const email = req.user!.email ?? '';
+      await getOrCreateUser(uid, email);
+      const entries = await getLedgerEntriesForFirebaseUid(uid);
+      res.json({ entries });
+    } catch (error: unknown) {
+      console.error('Failed to fetch SQL ledger entries:', error);
+      const message = error instanceof Error ? error.message : 'Failed to fetch entries';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post('/api/sql/entries', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const email = req.user!.email ?? '';
+      const body = (req.body || {}) as Record<string, unknown>;
+      const recordType = typeof body.recordType === 'string' ? body.recordType.trim().slice(0, 64) : '';
+      const referenceCode = typeof body.referenceCode === 'string' ? body.referenceCode.trim().slice(0, 64) : '';
+      const content = typeof body.content === 'string' ? body.content.trim().slice(0, 4000) : '';
+      const date =
+        typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date.trim())
+          ? body.date.trim()
+          : new Date().toISOString().slice(0, 10);
+
+      if (!recordType || !referenceCode || !content) {
+        res.status(400).json({ error: 'recordType, referenceCode, and content are required.' });
+        return;
+      }
+
+      const entry = await createLedgerEntryForFirebaseUid(uid, email, {
+        recordType,
+        referenceCode,
+        content,
+        date,
+      });
+      res.status(201).json({ entry });
+    } catch (error: unknown) {
+      console.error('Failed to create SQL ledger entry:', error);
+      const message = error instanceof Error ? error.message : 'Failed to create entry';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.delete('/api/sql/entries/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const entryId = Number(req.params.id);
+      if (!Number.isInteger(entryId) || entryId <= 0) {
+        res.status(400).json({ error: 'Invalid entry id.' });
+        return;
+      }
+      const deleted = await deleteLedgerEntryForFirebaseUid(uid, entryId);
+      if (!deleted) {
+        res.status(404).json({ error: 'Entry not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (error: unknown) {
+      console.error('Failed to delete SQL ledger entry:', error);
+      const message = error instanceof Error ? error.message : 'Failed to delete entry';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  interface AiChatRequestBody {
+    messages?: ChatMessageInput[];
+    context?: {
+      profile?: ProfileContext;
+      inventory?: InventoryContextItem[];
+      onlineOrders?: OnlineOrderContextItem[];
+      totals?: {
+        totalSalesCount?: number;
+        totalCustomersCount?: number;
+        lowStockCount?: number;
+      };
+    };
+  }
+
+  function buildEthanRequest(body: AiChatRequestBody) {
+    const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+    const sanitizedMessages = rawMessages
+      .filter((m) => typeof m?.content === 'string' && m.content.trim().length > 0)
+      .slice(-12)
+      .map((m) => ({
+        role: m.role === 'model' ? 'Ethan' : 'Customer',
+        content: String(m.content).trim().slice(0, 2000),
+      }));
+
+    const latestUserMessage =
+      sanitizedMessages.length > 0
+        ? sanitizedMessages[sanitizedMessages.length - 1].content
+        : 'Hello';
+
+    const priorTurns = sanitizedMessages.slice(0, -1);
+    const inputPrompt =
+      priorTurns.length > 0
+        ? `Conversation so far:\n${priorTurns
+            .map((t) => `${t.role}: ${t.content}`)
+            .join('\n')}\n\nLatest Customer message: ${latestUserMessage}`
+        : latestUserMessage;
+
+    const ctx = body.context || {};
+    const profile = ctx.profile || {};
+    const currency = profile.currency || 'UGX';
+    const businessName = profile.businessName?.trim() || 'Ethan Grain & Produce Store';
+    const city = [profile.city, profile.country].filter(Boolean).join(', ') || 'Uganda';
+    const phone = profile.phone?.trim() || 'Not set';
+    const email = profile.email?.trim() || 'Not set';
+    const orderFormUrl = sanitizeHttpUrl(profile.orderFormUrl) || DEFAULT_ORDER_FORM_URL;
+    const handleSlug =
+      businessName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '')
+        .slice(0, 24) || 'ourbusiness';
+
+    const inventory = Array.isArray(ctx.inventory) ? ctx.inventory.slice(0, 80) : [];
+    const inventorySummary =
+      inventory.length > 0
+        ? inventory
+            .map(
+              (i) =>
+                `- ${i.sku || 'SKU'}: ${i.name || 'Item'} (${i.category || 'General'}) | Qty Left: ${i.quantity ?? 0} ${i.unit || 'units'} | Reorder: ${i.reorderLevel ?? 0} | Price: ${currency} ${Number(i.sellingPrice || 0).toLocaleString()} | Status: ${i.status || 'Unknown'}`
+            )
+            .join('\n')
+        : 'No inventory items are recorded yet.';
+
+    const orders = Array.isArray(ctx.onlineOrders) ? ctx.onlineOrders.slice(0, 25) : [];
+    const ordersSummary =
+      orders.length > 0
+        ? orders
+            .map(
+              (o) =>
+                `- ${o.orderNo || 'ORD'}: ${o.customerName || 'Customer'} | ${o.quantity ?? 0} × ${o.itemDescription || 'Item'} | Total: ${currency} ${Number(o.total || 0).toLocaleString()} | Channel: ${o.channel || 'Online'} | Status: ${o.status || 'Pending'} | Payment: ${o.paymentStatus || 'Unpaid'}${o.paymentMethod && o.paymentMethod !== 'None' ? ` (${o.paymentMethod})` : ''}${o.paymentRef ? ` Ref:${o.paymentRef}` : ''}${Number(o.refundAmount || 0) > 0 ? ` | Refunded: ${currency} ${Number(o.refundAmount).toLocaleString()} (${o.refundDate || o.date || ''})` : ''}`
+            )
+            .join('\n')
+        : 'No online orders or bookings recorded yet.';
+
+    const formLinkRule = orderFormUrl
+      ? `- MANDATORY — ALWAYS EMBED FORM LINK: Every single reply you write (greetings, stock/price answers, inquiries, order receipts, refunds, follow-ups) MUST include this exact Customer Ordering & Booking Form link verbatim: ${orderFormUrl}`
+      : '- No public Google Form URL is attached yet; do NOT invent a URL. Direct customers to WhatsApp, Email, TikTok, or the store desk, and politely note that staff can attach the public form link inside Google Workspace → Google Forms.';
+
+    const systemInstruction = `You are Ethan, the instant automatic AI Customer Support & Orders Assistant for "${businessName}" (${city}).
+
+Your job is to handle EVERY customer reply automatically, warmly, and concisely using strictly the live app data below — EXCEPT confirming orders:
+- STRICT RULE — NEVER CONFIRM ORDERS: Never say an order or booking is "confirmed", "approved", "booked", "finalized", or "dispatched". Always acknowledge receipt only and explicitly state: "Our team will review and confirm your order shortly."
+${formLinkRule}
+- Quote remaining quantities as "qty left" and selling prices in ${currency}.
+- Handle all inquiries directly: stock/qty left, prices, store hours, location, delivery, payment methods (MTN MoMo, Airtel Money, Bank Transfer, Card, Pay on Delivery), payment status, and refund recording for cancelled/voided paid orders.
+- Direct customers to WhatsApp (${phone}), Email (${email}), TikTok (@${handleSlug}), or the Customer Ordering & Booking Form link when set.
+- When asked to draft a customer reply for an order or inquiry, output ONLY the ready-to-send message (no preamble or meta-commentary) so staff can send it straight to WhatsApp or Email.
+- Be concise, polite, and accurate. If an item or order number is not listed below, say so honestly instead of guessing.
+
+Business Details:
+- Name: ${businessName}
+- Location: ${city}
+- Phone / WhatsApp: ${phone}
+- Email: ${email}
+- Customer Ordering & Booking Form Link: ${orderFormUrl || 'Not attached yet'}
+- Currency: ${currency}
+- Hours: ${profile.businessHours || 'Mon–Sat, 08:00–18:00'}
+- Operating Status: ${profile.operatingStatus || 'Open'}
+- Total Sales Invoices: ${ctx.totals?.totalSalesCount ?? 0}
+- Total Customers: ${ctx.totals?.totalCustomersCount ?? 0}
+- Low/Out-of-Stock Items: ${ctx.totals?.lowStockCount ?? 0}
+
+Live Inventory Catalog (remaining Qty Left):
+${inventorySummary}
+
+Recent Online Orders & Bookings:
+${ordersSummary}`;
+
+    return { inputPrompt, systemInstruction, orderFormUrl };
+  }
+
+  app.post('/api/ai-chat-stream', async (req, res) => {
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Ethan is not yet connected to an AI service key. Please check Settings > Secrets and restart the app.',
+      });
+      return;
+    }
+
+    const { inputPrompt, systemInstruction, orderFormUrl } = buildEthanRequest(
+      (req.body || {}) as AiChatRequestBody
+    );
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    try {
+      let emittedText = false;
+      let fullText = '';
+      let lastErr: unknown = null;
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const stream = await ai.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            input: inputPrompt,
+            system_instruction: systemInstruction,
+            generation_config: { thinking_level: 'minimal' },
+            stream: true,
+            store: false,
+          });
+
+          for await (const event of stream) {
+            if (res.writableEnded) break;
+            if (
+              event.event_type === 'step.delta' &&
+              event.delta?.type === 'text' &&
+              event.delta.text
+            ) {
+              emittedText = true;
+              fullText += event.delta.text;
+              writeEvent({ delta: event.delta.text });
+            }
+          }
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (!emittedText && attempt === 0 && isRetryableError(err)) {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (lastErr && !emittedText) {
+        const formatted = formatGeminiError(lastErr);
+        console.error('[Ethan AI Stream Error]', lastErr);
+        writeEvent({ error: formatted.message });
+      } else if (!emittedText) {
+        writeEvent({
+          error: 'Ethan did not receive a text reply from the AI service. Please try again.',
+        });
+      } else {
+        if (orderFormUrl && !fullText.includes(orderFormUrl)) {
+          const trailingForm = `\n\nCustomer Ordering & Booking Form:\n${orderFormUrl}`;
+          writeEvent({ delta: trailingForm });
+        }
+        writeEvent({ done: true });
+      }
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      console.error('[Ethan /api/ai-chat-stream Error]', err);
+      writeEvent({ error: formatted.message });
+    } finally {
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  app.post('/api/ai-chat', async (req, res) => {
+    try {
+      const ai = getAiClient();
+      if (!ai) {
+        res.status(503).json({
+          error:
+            'Ethan is not yet connected to an AI service key. Please check Settings > Secrets and restart the app.',
+        });
+        return;
+      }
+
+      const { inputPrompt, systemInstruction, orderFormUrl } = buildEthanRequest(
+        (req.body || {}) as AiChatRequestBody
+      );
+
+      let interaction: { output_text?: string } | null = null;
+      let lastErr: unknown = null;
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          interaction = await ai.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            input: inputPrompt,
+            system_instruction: systemInstruction,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+          });
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (attempt === 0 && isRetryableError(err)) {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (lastErr || !interaction) {
+        const formatted = formatGeminiError(lastErr);
+        console.error('[Ethan AI Error]', lastErr);
+        res.status(formatted.status).json({ error: formatted.message });
+        return;
+      }
+
+      const reply = interaction.output_text?.trim();
+      if (!reply) {
+        res.status(502).json({
+          error: 'Ethan did not receive a text reply from the AI service. Please try asking again.',
+        });
+        return;
+      }
+
+      res.json({ reply: ensureOrderFormLink(reply, orderFormUrl) });
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      console.error('[Ethan /api/ai-chat Error]', err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // Server-side WhatsApp Business Cloud API proxy for automatic month-end salary notices
+  app.post('/api/whatsapp/send-salary', requireAuth, async (req: AuthRequest, res) => {
+    const token = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
+    const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+    const apiVersion = (process.env.WHATSAPP_API_VERSION || 'v21.0').trim();
+
+    if (!token || !phoneNumberId) {
+      res.json({ configured: false, sent: 0, failed: 0, results: [] });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      recipients?: Array<{ name?: string; phone?: string }>;
+      message?: string;
+    };
+    const message = typeof body.message === 'string' ? body.message.trim().slice(0, 2000) : '';
+    const rawRecipients = Array.isArray(body.recipients) ? body.recipients.slice(0, 10) : [];
+
+    if (!message || rawRecipients.length === 0) {
+      res.status(400).json({ error: 'Valid recipients and message text are required.' });
+      return;
+    }
+
+    const sanitizePhone = (raw: string | undefined): string => {
+      const digits = (raw || '').replace(/\D/g, '');
+      if (digits.startsWith('256') && digits.length >= 12) return digits.slice(0, 12);
+      if (digits.startsWith('0') && digits.length === 10) return `256${digits.slice(1)}`;
+      if (/^\d{9,15}$/.test(digits)) return digits;
+      return '';
+    };
+
+    const endpoint = `https://graph.facebook.com/${encodeURIComponent(apiVersion)}/${encodeURIComponent(phoneNumberId)}/messages`;
+    const results: Array<{ name: string; phone: string; ok: boolean; error?: string }> = [];
+    let sent = 0;
+    let failed = 0;
+
+    for (const r of rawRecipients) {
+      const name = typeof r?.name === 'string' ? r.name.trim().slice(0, 120) : 'Cashier';
+      const to = sanitizePhone(typeof r?.phone === 'string' ? r.phone : '');
+      if (!to) {
+        failed += 1;
+        results.push({ name, phone: '', ok: false, error: 'Missing valid phone number' });
+        continue;
+      }
+
+      try {
+        const waRes = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            to,
+            type: 'text',
+            text: { body: message },
+          }),
+        });
+        if (!waRes.ok) {
+          failed += 1;
+          results.push({
+            name,
+            phone: to,
+            ok: false,
+            error: `WhatsApp API returned status ${waRes.status}`,
+          });
+        } else {
+          sent += 1;
+          results.push({ name, phone: to, ok: true });
+        }
+      } catch {
+        failed += 1;
+        results.push({ name, phone: to, ok: false, error: 'Network error reaching WhatsApp API' });
+      }
+    }
+
+    res.json({ configured: true, sent, failed, results });
+  });
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = process.env.DIST_DIR || path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.use((_req, res) => {
+      const indexPath = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexPath)) {
+        res.sendFile(indexPath);
+      } else {
+        res.status(404).send('Build output not found.');
+      }
+    });
+  }
+
+  app.listen(port, process.env.HOST || '0.0.0.0', () => {
+    console.log(`LedgerSheet server running at http://localhost:${port}`);
+  });
+}
+
+void createApp();

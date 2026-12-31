@@ -1,0 +1,6 @@
+{
+  "name": "LedgerSheet — Business Workbook & Dashboard",
+  "description": "A professional business workbook with vertically aligned left-hand sheet tabs, dynamic executive business profile dashboard, and structured data entry forms for sales, expenses, inventory, customers, and payroll.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
