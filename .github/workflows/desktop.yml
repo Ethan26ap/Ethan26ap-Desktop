@@ -1,4 +1,4 @@
-name: Build desktop installer
+name: Build desktop setup file
 on:
   push:
     branches: [main]
@@ -6,17 +6,23 @@ on:
 permissions:
   contents: write
 jobs:
-  windows:
-    runs-on: windows-latest
+  build:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache: false
+      - run: sudo apt-get update && sudo apt-get install -y nsis python3-pil
       - run: npm install --legacy-peer-deps --no-audit --no-fund
-      # Each build needs a higher version number, or installed apps will not update.
-      - run: npm version 1.0.${{ github.run_number }} --no-git-tag-version --allow-same-version
-      - run: npm run desktop:build -- --publish always -c.publish.provider=github -c.publish.releaseType=release
+      - run: /usr/bin/python3 desktop/build.py
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_NUMBER: ${{ github.run_number }}
           VITE_GOOGLE_MAPS_API_KEY: ${{ secrets.VITE_GOOGLE_MAPS_API_KEY }}
+      - run: gh release create "v${{ github.run_number }}" release/LedgerSheet-Setup.exe release/web.zip --title "LedgerSheet ${{ github.run_number }}" --notes "Automatic build" --latest
+        env:
+          GH_TOKEN: ${{ github.token }}

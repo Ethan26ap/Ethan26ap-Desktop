@@ -1,8 +1,7 @@
-; Fallback installer for building on a machine without Windows. GitHub builds use electron-builder.
 Unicode true
 !include "MUI2.nsh"
 Name "LedgerSheet"
-OutFile "..\release\LedgerSheet-Setup-1.0.0.exe"
+OutFile "..\release\LedgerSheet-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\LedgerSheet"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
@@ -16,21 +15,24 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 Section
-  SetOutPath "$INSTDIR\app"
-  File /r "..\release\win-unpacked\*.*"
+  nsExec::Exec 'taskkill /F /IM LedgerSheet.exe'
   SetOutPath "$INSTDIR"
+  File "..\release\LedgerSheet.exe"
+  File "..\release\icon.ico"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$DESKTOP\LedgerSheet.lnk" "$INSTDIR\app\LedgerSheet.exe"
-  CreateShortcut "$SMPROGRAMS\LedgerSheet.lnk" "$INSTDIR\app\LedgerSheet.exe"
+  CreateShortcut "$DESKTOP\LedgerSheet.lnk" "$INSTDIR\LedgerSheet.exe" "" "$INSTDIR\icon.ico"
+  CreateShortcut "$SMPROGRAMS\LedgerSheet.lnk" "$INSTDIR\LedgerSheet.exe" "" "$INSTDIR\icon.ico"
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "LedgerSheet"
-  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "1.0.0"
+  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "1.0"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
 Section "Uninstall"
   Delete "$DESKTOP\LedgerSheet.lnk"
   Delete "$SMPROGRAMS\LedgerSheet.lnk"
-  ; Only the program folder is removed; saved business data stays in AppData\Roaming.
-  RMDir /r "$INSTDIR\app"
+  ; Saved business data stays in AppData\Local\LedgerSheet.
+  nsExec::Exec 'taskkill /F /IM LedgerSheet.exe'
+  Delete "$INSTDIR\LedgerSheet.exe"
+  Delete "$INSTDIR\icon.ico"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNKEY}"

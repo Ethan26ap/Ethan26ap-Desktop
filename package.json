@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "desktop:build": "vite build && node desktop/bundle-server.mjs && electron-builder --win nsis --x64"
+    "desktop:build": "python3 desktop/build.py"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -43,9 +43,6 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "electron": "^45.8.3",
-    "electron-builder": "^26.18.0",
-    "electron-updater": "^6.8.11",
     "esbuild": "^0.25.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
@@ -53,32 +50,5 @@
     "vite-plugin-pwa": "^2.0.0"
   },
   "description": "LedgerSheet business workbook and POS",
-  "author": "LedgerSheet",
-  "main": "server-bundle/main.cjs",
-  "build": {
-    "appId": "ug.ledgersheet.desktop",
-    "productName": "LedgerSheet",
-    "directories": {
-      "output": "release"
-    },
-    "files": [
-      "server-bundle/**",
-      "dist/**",
-      "package.json",
-      "!node_modules/**/*"
-    ],
-    "win": {
-      "icon": "build/icon.png"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "artifactName": "LedgerSheet-Setup-${version}.${ext}"
-    },
-    "electronLanguages": [
-      "en-US"
-    ],
-    "compression": "maximum"
-  }
+  "author": "LedgerSheet"
 }

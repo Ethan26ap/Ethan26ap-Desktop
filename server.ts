@@ -662,7 +662,7 @@ ${ordersSummary}`;
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = process.env.DIST_DIR || path.resolve(__dirname, 'dist');
+    const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.use((_req, res) => {
       const indexPath = path.join(distDir, 'index.html');
@@ -674,7 +674,7 @@ ${ordersSummary}`;
     });
   }
 
-  app.listen(port, process.env.HOST || '0.0.0.0', () => {
+  app.listen(port, '0.0.0.0', () => {
     console.log(`LedgerSheet server running at http://localhost:${port}`);
   });
 }

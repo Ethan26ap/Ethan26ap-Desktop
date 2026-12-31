@@ -1,36 +1,31 @@
-# LedgerSheet desktop app (Windows 10/11, 64-bit)
+# LedgerSheet lite desktop app (Windows 10/11, 64-bit)
 
 ## Install
-1. Run `LedgerSheet-Setup-1.0.0.exe`. It is not code-signed, so Windows may warn you: More info > Run anyway.
-2. Connect to the internet and sign in with **email and password**, with offline sign-in ("remember") ticked.
-3. Set an Offline Unlock PIN.
-4. Signing out now locks the app. Unlock with your PIN or password, with or without internet, and keep working.
+1. Run `LedgerSheet-Setup.exe`. It is not code-signed, so Windows may warn you: More info > Run anyway.
+   If you installed an earlier LedgerSheet setup, open it online once so it uploads its changes, then uninstall it.
+2. Connect to the internet and sign in. Set an Offline Unlock PIN.
+3. Signing out now locks the app. Unlock with your PIN or password, online or offline, and keep working.
 
-Changes made offline are stored on the computer and upload to the same database as the online app when the internet returns.
-Keep the app open for a minute after reconnecting.
+The app runs in its own window. It needs the Microsoft Edge WebView2 Runtime, which Windows 11 and most Windows 10 computers already have.
+If you used the previous lite setup, open it online once before installing this one, so its changes upload.
+Changes made offline are stored on the computer and upload when the internet returns. Keep the app open for a minute after reconnecting.
 
-**Stock warning:** if two devices change the same item while one is offline, the later upload can overwrite the other's quantity.
+If two devices change the same item while one is offline, one stock quantity can overwrite the other.
 Sell from one device while offline, and count stock after reconnecting.
 
 ## Updates from AI Studio and GitHub (one-time setup)
 1. In AI Studio open Settings > GitHub and link your repository.
 2. Unzip `LedgerSheet-desktop-source.zip` and upload its contents, including the `.github` folder, to that repository.
-   It is your app plus the desktop files, so first make sure nothing changed in AI Studio since you downloaded your zip.
-3. In AI Studio, **pull** from GitHub, so that AI Studio has the desktop files too.
-4. In GitHub open Actions and check that "Build desktop installer" succeeds. The installer appears under Releases.
-5. Uninstall the first copy (your data stays) and install the one from Releases.
+   First make sure nothing changed in AI Studio since you downloaded your zip.
+3. In AI Studio, pull from GitHub, so that AI Studio keeps the desktop files.
+4. In GitHub, open Actions and check that "Build desktop setup file" succeeds.
+5. Download `LedgerSheet-Setup.exe` from Releases and run it once. Your data stays.
 
-After that: change the app in AI Studio > push to GitHub > GitHub builds it (allow several minutes) >
-the desktop app downloads it (checked at start and hourly) and installs it when you close the app.
+After that: change the app in AI Studio > push to GitHub > GitHub builds it >
+the desktop app downloads it (checked at start and hourly) and uses it after you close and reopen it.
 
-- The repository must be **public** for the app to download updates. That makes your code visible to anyone.
-  Do not commit passwords or `.env` files.
-- The workflow runs on the `main` branch.
+The repository must be public for updates to download, so anyone can see the code. Never commit passwords or `.env` files.
 
-## AI assistant and maps
-Menu (press Alt) > LedgerSheet > Open settings folder, edit `.env`, add your keys and restart.
-These need the internet. For the map view, also add a GitHub Actions secret named `VITE_GOOGLE_MAPS_API_KEY`.
-
-## Known limits
-- Google sign-in and the Gmail/Drive/Calendar features may be refused inside a desktop window. Use the web app for those.
-- A first sign-in on a computer needs internet.
+## Not included in the lite app
+The AI assistant and the map address lookup. Use the online app for those.
+Google Gmail/Drive/Calendar features are untested in the desktop window, and Google sign-in may be refused there. Use email and password.
