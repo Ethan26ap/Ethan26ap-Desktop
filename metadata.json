@@ -1,6 +1,6 @@
 {
   "name": "UG Online Produce Store",
   "description": "UG Online Produce Store — business workbook, POS, inventory, customers, credit ledger, and financial dashboards.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

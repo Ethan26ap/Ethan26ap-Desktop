@@ -121,7 +121,7 @@ import {
   SAMPLE_EFRIS_RECEIPT_IDS,
   seedUgandanPosSetup,
 } from './lib/posService';
-import { hashPosPin, roleEmoji } from './lib/ugandaPos';
+import { appendBarcodeToNotes, hashPosPin, roleEmoji } from './lib/ugandaPos';
 import {
   formatCompactMoney,
   nextUniqueCode,
@@ -1725,6 +1725,7 @@ function WorkbookApp() {
         canDiscount: activePosUser.canDiscount,
         canFiscalize: activePosUser.canFiscalize,
         canRefund: activePosUser.canRefund,
+        canManageStock: activePosUser.canManageStock || activePosUser.role === 'Owner',
       }
     : {
         name: user.displayName || 'Workspace Owner',
@@ -1733,6 +1734,7 @@ function WorkbookApp() {
         canDiscount: true,
         canFiscalize: true,
         canRefund: true,
+        canManageStock: true,
       };
 
   return (
@@ -2048,6 +2050,36 @@ function WorkbookApp() {
                   onGoToRestock={(itemId) => {
                     setRestockItemId(itemId);
                     setActiveSheet('purchases');
+                  }}
+                  onLinkBarcodeToItem={async (item, barcode) => {
+                    const nextNotes = appendBarcodeToNotes(item.notes, barcode);
+                    const { record, createdProfile, suppliers: nextSuppliers } = await upsertInventory(
+                      workspaceOwnerId,
+                      Boolean(workbook.profile),
+                      {
+                        sku: item.sku,
+                        name: item.name,
+                        category: item.category,
+                        supplier: item.supplier || '',
+                        unit: item.unit,
+                        quantity: item.quantity,
+                        reorderLevel: item.reorderLevel,
+                        unitCost: item.unitCost,
+                        sellingPrice: item.sellingPrice,
+                        location: item.location || '',
+                        notes: nextNotes,
+                      },
+                      item.id,
+                      workbook.suppliers || [],
+                      workbook.inventory.filter((i) => i.id !== item.id).map((i) => i.sku)
+                    );
+                    setWorkbook((prev) => ({
+                      ...prev,
+                      profile: prev.profile || createdProfile,
+                      inventory: sortInventoryBySku(upsertUniqueById(prev.inventory, record), 'GRN-'),
+                      suppliers: nextSuppliers,
+                    }));
+                    return record;
                   }}
                   onCheckoutComplete={({ receipt, sale, sales: lineSales, accountEntry, creditRecord, updatedInventory, createdProfile }) => {
                     const addedSales = lineSales && lineSales.length > 0 ? lineSales : [sale];

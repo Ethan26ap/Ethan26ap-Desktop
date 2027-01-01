@@ -1,6 +1,7 @@
 import { triggerCsvDownload } from './formatters';
 import type {
   CustomerCreditRecord,
+  InventoryItem,
   PosAccountType,
   PosPaymentMethod,
   PosReceipt,
@@ -369,4 +370,51 @@ export function playScanBeep() {
   } catch {
     // Audio feedback is optional
   }
+}
+
+export function findInventoryItemByBarcode(
+  inventory: InventoryItem[],
+  rawCode: string
+): InventoryItem | null {
+  const trimmed = rawCode.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+
+  const candidateCodes = new Set<string>([lower]);
+  if (/^\d{12}$/.test(lower)) {
+    candidateCodes.add(`0${lower}`);
+  } else if (/^0\d{12}$/.test(lower)) {
+    candidateCodes.add(lower.slice(1));
+  }
+
+  const matchesToken = (text: string): boolean => {
+    const tokens = text
+      .toLowerCase()
+      .split(/[\s,;|\n\r/]+/)
+      .map((t) => t.replace(/^(barcode|ean|upc|sku)[:=]?/i, '').trim())
+      .filter(Boolean);
+    return tokens.some((t) => candidateCodes.has(t));
+  };
+
+  return (
+    inventory.find((i) => candidateCodes.has((i.sku || '').trim().toLowerCase())) ||
+    inventory.find((i) => matchesToken(i.notes || '')) ||
+    inventory.find((i) => (i.name || '').trim().toLowerCase() === lower) ||
+    (!/^\d+$/.test(lower) && lower.length >= 3
+      ? inventory.find((i) => (i.notes || '').toLowerCase().includes(lower))
+      : undefined) ||
+    null
+  );
+}
+
+export function appendBarcodeToNotes(existingNotes: string | undefined, barcode: string): string {
+  const cleanCode = barcode.trim();
+  if (!cleanCode) return existingNotes || '';
+  const current = (existingNotes || '').trim();
+  const alreadyHas = current
+    .toLowerCase()
+    .split(/[\s,;|\n\r]+/)
+    .some((t) => t.replace(/^(barcode|ean|upc|sku)[:=]?/i, '') === cleanCode.toLowerCase());
+  if (alreadyHas) return current;
+  return current ? `${current} · Barcode: ${cleanCode}` : `Barcode: ${cleanCode}`;
 }

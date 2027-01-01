@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
+  Camera,
   CheckCircle2,
   ClipboardList,
   Minus,
@@ -28,6 +29,7 @@ import {
   calculatePosVat,
   categoryEmoji,
   detectUgandaNetwork,
+  findInventoryItemByBarcode,
   formatAmountUG,
   generateMomoRef,
   isValidUgandaPhone,
@@ -50,6 +52,7 @@ import type {
   SaleRecord,
 } from '../types/workbook';
 import { AddableSelect } from './AddableSelect';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { inputClass } from './FormPrimitives';
 import { ThermalReceiptModal } from './ThermalReceiptModal';
 
@@ -64,11 +67,12 @@ interface PosTerminalSheetProps {
   posAccounts?: PosAccountEntry[];
   customerCredits?: CustomerCreditRecord[];
   currency: CurrencyCode;
-  activeOperator: { name: string; role: string; canDiscount: boolean; canFiscalize: boolean; canRefund?: boolean };
+  activeOperator: { name: string; role: string; canDiscount: boolean; canFiscalize: boolean; canRefund?: boolean; canManageStock?: boolean };
   posUsers: PosUser[];
   onSwitchOperatorClick: () => void;
   onGoToInventory: () => void;
   onGoToRestock?: (itemId: string) => void;
+  onLinkBarcodeToItem?: (item: InventoryItem, barcode: string) => Promise<InventoryItem | void>;
   onOpenKpiSummary?: () => void;
   onCheckoutComplete: (payload: {
     receipt: PosReceipt;
@@ -131,6 +135,7 @@ export const PosTerminalSheet: React.FC<PosTerminalSheetProps> = ({
   onSwitchOperatorClick,
   onGoToInventory,
   onGoToRestock,
+  onLinkBarcodeToItem,
   onOpenKpiSummary,
   onCheckoutComplete,
   onReceiptUpdated,
@@ -169,6 +174,7 @@ export const PosTerminalSheet: React.FC<PosTerminalSheetProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [momoModalOpen, setMomoModalOpen] = useState(false);
   const [momoStep, setMomoStep] = useState<'prompt' | 'sending' | 'confirmed'>('prompt');
+  const [scannerModalOpen, setScannerModalOpen] = useState(false);
   const [lastReceipt, setLastReceipt] = useState<PosReceipt | null>(null);
   const [lastReceiptPhone, setLastReceiptPhone] = useState('');
 
@@ -555,14 +561,11 @@ export const PosTerminalSheet: React.FC<PosTerminalSheetProps> = ({
 
   const handleBarcodeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const raw = barcodeInput.trim().toLowerCase();
+    const raw = barcodeInput.trim();
     if (!raw) return;
-    const match =
-      inventory.find((i) => i.sku.toLowerCase() === raw) ||
-      inventory.find((i) => (i.notes || '').toLowerCase().includes(raw)) ||
-      inventory.find((i) => i.name.toLowerCase() === raw);
+    const match = findInventoryItemByBarcode(inventory, raw);
     if (!match) {
-      setErrorMsg(`No SKU or barcode matched "${barcodeInput.trim()}". Check the Inventory SKU column.`);
+      setErrorMsg(`No SKU or barcode matched "${raw}". Check the Inventory SKU column or use Camera Scan to link it.`);
       setScanFeedback(null);
       return;
     }
@@ -950,9 +953,19 @@ export const PosTerminalSheet: React.FC<PosTerminalSheetProps> = ({
                 </div>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#14532D] hover:bg-[#166534] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-3.5 py-2 rounded-lg bg-[#14532D] hover:bg-[#166534] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Add
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScannerModalOpen(true)}
+                  aria-label="Open camera barcode scanner"
+                  title="Scan barcode with device camera"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#166534]/30 bg-emerald-50 hover:bg-emerald-100 text-[#14532D] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5 shrink-0" />
+                  <span>Camera</span>
                 </button>
               </form>
             </div>
@@ -1955,6 +1968,24 @@ export const PosTerminalSheet: React.FC<PosTerminalSheetProps> = ({
         currency={currency}
         customerPhone={lastReceiptPhone}
         onClose={() => setLastReceipt(null)}
+      />
+
+      <BarcodeScannerModal
+        open={scannerModalOpen}
+        onClose={() => setScannerModalOpen(false)}
+        inventory={inventory}
+        stockLeftById={stockLeftById}
+        cart={cart}
+        currency={currency}
+        canManageStock={activeOperator.canManageStock ?? true}
+        onAddToCart={addToCart}
+        onUpdateCartQty={updateCartQty}
+        onGoToRestock={onGoToRestock}
+        onSearchCatalog={(query) => {
+          setSearchTerm(query);
+          setCategoryFilter('All');
+        }}
+        onLinkBarcodeToItem={onLinkBarcodeToItem}
       />
     </div>
   );
