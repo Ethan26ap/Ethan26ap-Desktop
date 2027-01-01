@@ -315,6 +315,42 @@ export const WorkspaceHubSheet: React.FC<WorkspaceHubSheetProps> = ({
     setGlobalError(null);
     setChatError(null);
     try {
+      const isAndroidRuntime = Boolean(
+        window.ledgerDesktop?.isAndroid ||
+          (window.location.hostname === 'localhost' &&
+            window.location.protocol === 'https:' &&
+            !window.location.port)
+      );
+      const isDesktopRuntime = Boolean(
+        !isAndroidRuntime &&
+          window.location.hostname === 'localhost' &&
+          window.location.port === '47615'
+      );
+
+      if (isAndroidRuntime || isDesktopRuntime) {
+        const hint = (rememberedEmail || auth.currentUser?.email || '').trim();
+        const state = Array.from(
+          window.crypto?.getRandomValues ? window.crypto.getRandomValues(new Uint8Array(24)) : new Uint8Array(24),
+          (b) => b.toString(16).padStart(2, '0')
+        ).join('');
+        const platform = isAndroidRuntime ? 'android' : 'desktop';
+        const callback = isAndroidRuntime
+          ? 'ledgersheet://auth-callback'
+          : 'http://localhost:47615/google-auth-callback';
+
+        const params = new URLSearchParams({ platform, state, callback });
+        if (hint) params.set('login_hint', hint);
+        const bridgeUrl = `${(import.meta.env?.VITE_API_BASE_URL as string | undefined)?.trim() || 'https://ais-pre-67li7qocnlvex7uwwaqrda-788093872286.europe-west1.run.app'}/api/google-auth-bridge?${params.toString()}`;
+
+        flashNotice('Complete Google sign-in in your browser to return to your workspace session.');
+        if (window.ledgerDesktop?.openExternal) {
+          window.ledgerDesktop.openExternal(bridgeUrl);
+        } else {
+          window.open(bridgeUrl, '_blank', 'noopener,noreferrer');
+        }
+        return;
+      }
+
       const result = await connectGoogleWorkspace(rememberedEmail);
       setNeedsReconnect(false);
       flashNotice(`Connected as ${result.user.email || 'your Google account'} for this session.`);
