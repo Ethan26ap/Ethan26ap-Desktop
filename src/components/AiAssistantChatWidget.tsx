@@ -14,6 +14,12 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { WhatsAppIcon } from './WhatsAppIcon';
+import {
+  buildOfflineEthanReply,
+  isDesktopOrAndroidRuntime,
+  resolveAiApiUrl,
+  type EthanContextSnapshot,
+} from '../lib/aiApiClient';
 import { buildStockLeftByIdMap, formatMoney } from '../lib/formatters';
 import type { OnlineOrderRecord, WorkbookData } from '../types/workbook';
 
@@ -261,76 +267,154 @@ export const AiAssistantChatWidget: React.FC<AiAssistantChatWidgetProps> = ({
       setInput('');
       setLoading(true);
 
-      const context = buildContext();
+      const context: EthanContextSnapshot = buildContext();
+      const requestPayload = {
+        messages: historyForApi.map((m) => ({
+          role: m.sender === 'user' ? 'user' : 'model',
+          content: m.text,
+        })),
+        context,
+      };
 
-      try {
-        const res = await fetch('/api/ai-chat-stream', {
+      const fetchJsonFallback = async (url: string): Promise<string> => {
+        const res = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            messages: historyForApi.map((m) => ({
-              role: m.sender === 'user' ? 'user' : 'model',
-              content: m.text,
-            })),
-            context,
-          }),
+          body: JSON.stringify(requestPayload),
         });
+        const json = (await res.json().catch(() => ({}))) as { reply?: string; error?: string };
+        if (!res.ok || !json.reply?.trim()) {
+          throw new Error(json.error || `Request failed (${res.status}).`);
+        }
+        return json.reply;
+      };
 
-        const contentType = res.headers.get('content-type') || '';
-        if (!res.ok) {
-          let message = `Request failed (${res.status}).`;
-          if (contentType.includes('application/json')) {
-            const errBody = (await res.json()) as { error?: string };
-            if (errBody.error) message = errBody.error;
-          }
-          throw new Error(message);
+      try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          const offlineText = ensureOrderFormLink(
+            buildOfflineEthanReply(q, context, orderFormUrl),
+            orderFormUrl
+          );
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === aiMsgId
+                ? {
+                    ...m,
+                    text: offlineText,
+                    isStreaming: false,
+                    timestamp: new Date().toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }),
+                  }
+                : m
+            )
+          );
+          return;
         }
 
-        if (!contentType.includes('text/event-stream') || !res.body) {
-          throw new Error('Streaming response unavailable. Please refresh or restart the server.');
-        }
-
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
         let accumulated = '';
-        let streamError = '';
+        let serverErrorMessage = '';
 
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split('\n\n');
-          buffer = frames.pop() || '';
+        try {
+          const res = await fetch(resolveAiApiUrl('/api/ai-chat-stream'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(requestPayload),
+          });
 
-          for (const frame of frames) {
-            const line = frame.trim();
-            if (!line.startsWith('data:')) continue;
-            const jsonText = line.slice(5).trim();
-            if (!jsonText) continue;
-            try {
-              const payload = JSON.parse(jsonText) as {
-                delta?: string;
-                done?: boolean;
-                error?: string;
-              };
-              if (payload.error) {
-                streamError = payload.error;
-              } else if (payload.delta) {
-                accumulated += payload.delta;
-                const snapshot = accumulated;
-                setMessages((prev) =>
-                  prev.map((m) => (m.id === aiMsgId ? { ...m, text: snapshot } : m))
-                );
+          const contentType = res.headers.get('content-type') || '';
+          if (!res.ok) {
+            let message = `Request failed (${res.status}).`;
+            if (contentType.includes('application/json')) {
+              const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+              if (errBody.error) message = errBody.error;
+            }
+            serverErrorMessage = message;
+            throw new Error(message);
+          }
+
+          if (!contentType.includes('text/event-stream') || !res.body) {
+            throw new Error('Streaming unavailable');
+          }
+
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let streamError = '';
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const frames = buffer.split('\n\n');
+            buffer = frames.pop() || '';
+
+            for (const frame of frames) {
+              const line = frame.trim();
+              if (!line.startsWith('data:')) continue;
+              const jsonText = line.slice(5).trim();
+              if (!jsonText) continue;
+              try {
+                const payload = JSON.parse(jsonText) as {
+                  delta?: string;
+                  done?: boolean;
+                  error?: string;
+                };
+                if (payload.error) {
+                  streamError = payload.error;
+                } else if (payload.delta) {
+                  accumulated += payload.delta;
+                  const snapshot = accumulated;
+                  setMessages((prev) =>
+                    prev.map((m) => (m.id === aiMsgId ? { ...m, text: snapshot } : m))
+                  );
+                }
+              } catch {
+                // ignore malformed SSE chunk
               }
-            } catch {
-              // ignore malformed SSE chunk
             }
           }
-        }
 
-        if (streamError) {
-          throw new Error(streamError);
+          if (streamError && !accumulated.trim()) {
+            serverErrorMessage = streamError;
+            throw new Error(streamError);
+          }
+        } catch (streamErr) {
+          if (!accumulated.trim()) {
+            // If server already gave an explicit API/config error, keep it unless fallback succeeds
+            try {
+              accumulated = await fetchJsonFallback(resolveAiApiUrl('/api/ai-chat'));
+            } catch (jsonErr) {
+              // If running Electron desktop on port 47615 with a local key, try local /api/ai-chat
+              if (
+                isDesktopOrAndroidRuntime() &&
+                typeof window !== 'undefined' &&
+                window.location.port === '47615'
+              ) {
+                try {
+                  accumulated = await fetchJsonFallback('/api/ai-chat');
+                } catch {
+                  // Ignore lite-desktop 503 stub and handle original error below
+                }
+              }
+              if (!accumulated.trim()) {
+                const msg =
+                  serverErrorMessage ||
+                  (jsonErr instanceof Error ? jsonErr.message : '') ||
+                  (streamErr instanceof Error ? streamErr.message : 'Unable to reach Ethan.');
+                const isNetworkFailure =
+                  jsonErr instanceof TypeError ||
+                  streamErr instanceof TypeError ||
+                  /failed to fetch|networkerror|load failed|network request failed/i.test(msg);
+                if (isNetworkFailure) {
+                  accumulated = buildOfflineEthanReply(q, context, orderFormUrl);
+                } else {
+                  throw new Error(msg);
+                }
+              }
+            }
+          }
         }
 
         if (!accumulated.trim()) {

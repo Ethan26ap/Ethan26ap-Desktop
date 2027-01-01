@@ -154,22 +154,26 @@ async function createApp() {
   const ALLOWED_AI_ORIGINS = new Set([
     'http://localhost:47615',
     'https://localhost',
+    'https://localhost:443',
     'http://127.0.0.1:47615',
   ]);
-  app.use(['/api/ai-team-explain', '/api/marketing-agent'], (req, res, next) => {
-    const origin = req.headers.origin;
-    if (origin && ALLOWED_AI_ORIGINS.has(origin)) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  app.use(
+    ['/api/ai-chat-stream', '/api/ai-chat', '/api/ai-team-explain', '/api/marketing-agent'],
+    (req, res, next) => {
+      const origin = req.headers.origin;
+      if (origin && ALLOWED_AI_ORIGINS.has(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      }
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+      next();
     }
-    if (req.method === 'OPTIONS') {
-      res.status(204).end();
-      return;
-    }
-    next();
-  });
+  );
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, assistant: 'Ethan' });
