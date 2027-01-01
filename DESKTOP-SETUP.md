@@ -27,5 +27,4 @@ the desktop app downloads it (checked at start and hourly) and uses it after you
 The repository must be public for updates to download, so anyone can see the code. Never commit passwords or `.env` files.
 
 ## Not included in the lite app
-The AI assistant and the map address lookup. Use the online app for those.
-Google Gmail/Drive/Calendar features are untested in the desktop window, and Google sign-in may be refused there. Use email and password.
+Map address lookup uses the online app. Google sign-in opens in your default browser and returns automatically; Gmail/Drive/Calendar features are best used in the online app.

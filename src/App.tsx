@@ -5,7 +5,6 @@ import {
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  signInWithPopup,
   signOut,
   updateProfile,
   type User,
@@ -94,9 +93,13 @@ import {
   auth,
   clearLastWorkspaceEmail,
   clearWorkspaceAccessToken,
-  connectGoogleWorkspace,
+  consumePendingGoogleRedirect,
+  getLastWorkspaceEmail,
   isBrowserOnline,
+  signInWithGoogleAccount,
+  signInWithGoogleTokens,
 } from './firebase';
+import { resolveAiApiUrl } from './lib/aiApiClient';
 import {
   DEFAULT_BUSINESS_NAME,
   DEFAULT_LOCATION,
@@ -1077,6 +1080,220 @@ function WorkbookApp() {
     setAuthNotice(null);
   };
 
+  const PENDING_ANDROID_AUTH_KEY = 'ledgersheet_pending_android_google_auth';
+
+  const generateAuthState = () => {
+    const bytes = new Uint8Array(24);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i += 1) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  };
+
+  const isAndroidPackagedRuntime = () => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(
+      window.ledgerDesktop?.isAndroid ||
+        (window.location.hostname === 'localhost' &&
+          window.location.protocol === 'https:' &&
+          !window.location.port)
+    );
+  };
+
+  const isDesktopPackagedRuntime = () => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(
+      !isAndroidPackagedRuntime() &&
+        window.location.hostname === 'localhost' &&
+        window.location.port === '47615'
+    );
+  };
+
+  const completeSignedInGoogleUser = useCallback(
+    (signedInUser: User, shouldRememberOffline: boolean) => {
+      setDesktopLocked(false);
+      setTerminalLocked(false);
+      recordAuthAuditEvent({
+        actor: signedInUser.displayName || signedInUser.email || 'Google User',
+        method: 'google',
+        outcome: 'success',
+        detail: `Signed in via Google (${signedInUser.email || 'no email'}).`,
+      });
+      if (shouldRememberOffline) {
+        const summary = saveOfflineGoogleAccount(signedInUser);
+        setOfflineAccount(summary);
+      }
+      setAuthError(null);
+      setAuthNotice(null);
+    },
+    []
+  );
+
+  const handleAndroidAuthCallbackUrl = useCallback(
+    async (rawUrl: string) => {
+      const cleanUrl = (rawUrl || '').trim();
+      if (!cleanUrl || !cleanUrl.toLowerCase().startsWith('ledgersheet://auth-callback')) return;
+
+      const hashIndex = cleanUrl.indexOf('#');
+      const queryIndex = cleanUrl.indexOf('?');
+      const rawParams =
+        hashIndex >= 0
+          ? cleanUrl.slice(hashIndex + 1)
+          : queryIndex >= 0
+            ? cleanUrl.slice(queryIndex + 1)
+            : '';
+      const params = new URLSearchParams(rawParams);
+      const returnedState = params.get('state') || '';
+      const idToken = params.get('id_token') || '';
+      const accessToken = params.get('access_token') || '';
+      const errorParam = params.get('error') || '';
+
+      let expectedState = '';
+      let shouldRememberOffline = rememberOffline;
+      try {
+        const rawSaved = window.localStorage.getItem(PENDING_ANDROID_AUTH_KEY);
+        if (rawSaved) {
+          const parsed = JSON.parse(rawSaved) as {
+            state?: string;
+            rememberOffline?: boolean;
+            expiresAt?: number;
+          };
+          if (parsed.expiresAt && Date.now() < parsed.expiresAt && parsed.state) {
+            expectedState = parsed.state;
+            if (typeof parsed.rememberOffline === 'boolean') {
+              shouldRememberOffline = parsed.rememberOffline;
+            }
+          }
+        }
+        window.localStorage.removeItem(PENDING_ANDROID_AUTH_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      try {
+        window.ledgerDesktop?.consumePendingGoogleAuth?.();
+      } catch {
+        // ignore bridge cleanup errors
+      }
+
+      if (!expectedState || returnedState !== expectedState) {
+        setAuthLoading(false);
+        setAuthError('Google sign-in session expired or did not match. Please try again.');
+        return;
+      }
+
+      if (errorParam === 'cancelled') {
+        setAuthLoading(false);
+        setAuthNotice('Google sign-in was cancelled.');
+        return;
+      }
+
+      if (errorParam) {
+        setAuthLoading(false);
+        setAuthError(errorParam);
+        return;
+      }
+
+      setAuthLoading(true);
+      setAuthError(null);
+      setAuthNotice('Completing Google sign-in...');
+      try {
+        const signedInUser = await signInWithGoogleTokens(idToken, accessToken);
+        completeSignedInGoogleUser(signedInUser, shouldRememberOffline);
+      } catch (err) {
+        recordAuthAuditEvent({
+          actor: 'Google User',
+          method: 'google',
+          outcome: 'failed',
+          detail: formatAuthError(err),
+        });
+        setAuthNotice(null);
+        setAuthError(formatAuthError(err));
+      } finally {
+        setAuthLoading(false);
+      }
+    },
+    [completeSignedInGoogleUser, rememberOffline]
+  );
+
+  const desktopPollRunIdRef = useRef(0);
+
+  useEffect(() => {
+    let active = true;
+
+    void consumePendingGoogleRedirect()
+      .then((redirectedUser) => {
+        if (active && redirectedUser) {
+          completeSignedInGoogleUser(redirectedUser, rememberOffline);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setAuthError(formatAuthError(err));
+        }
+      });
+
+    window.__ledgerOnGoogleAuthCallback = (callbackUrl: string) => {
+      if (active) {
+        void handleAndroidAuthCallbackUrl(callbackUrl);
+      }
+    };
+
+    const checkPendingAndroidAuth = () => {
+      if (!active || !window.ledgerDesktop?.consumePendingGoogleAuth) return;
+      const pendingUrl = window.ledgerDesktop.consumePendingGoogleAuth();
+      if (pendingUrl) {
+        void handleAndroidAuthCallbackUrl(pendingUrl);
+      }
+    };
+
+    checkPendingAndroidAuth();
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        checkPendingAndroidAuth();
+      }
+    };
+    window.addEventListener('focus', checkPendingAndroidAuth);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      active = false;
+      desktopPollRunIdRef.current += 1;
+      if (window.__ledgerOnGoogleAuthCallback) {
+        delete window.__ledgerOnGoogleAuthCallback;
+      }
+      window.removeEventListener('focus', checkPendingAndroidAuth);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [completeSignedInGoogleUser, handleAndroidAuthCallbackUrl, rememberOffline]);
+
+  const probeGoogleAuthBridge = async (): Promise<boolean> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(resolveAiApiUrl('/api/google-auth-bridge?ping=1'), {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+
+  const openExternalBrowserUrl = (url: string) => {
+    if (window.ledgerDesktop?.openExternal) {
+      window.ledgerDesktop.openExternal(url);
+      return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
   const handleGoogleSignIn = async () => {
     setDesktopLocked(false);
     setTerminalLocked(false);
@@ -1090,17 +1307,138 @@ function WorkbookApp() {
     setAuthError(null);
     setAuthNotice(null);
     try {
-      const result = await connectGoogleWorkspace();
-      recordAuthAuditEvent({
-        actor: result.user.displayName || result.user.email || 'Google User',
-        method: 'google',
-        outcome: 'success',
-        detail: `Signed in via Google (${result.user.email || 'no email'}).`,
-      });
-      if (rememberOffline) {
-        const summary = saveOfflineGoogleAccount(result.user);
-        setOfflineAccount(summary);
+      const hint = getLastWorkspaceEmail().trim();
+
+      if (isAndroidPackagedRuntime()) {
+        if (!window.ledgerDesktop?.supportsExternalGoogleAuth) {
+          setAuthError(
+            'Install the latest Android APK update to enable Google sign-in on this device, or sign in with your email and password.'
+          );
+          return;
+        }
+        const bridgeAvailable = await probeGoogleAuthBridge();
+        if (!bridgeAvailable) {
+          setAuthError(
+            'Could not reach the online Google sign-in service. Check your connection or sign in with email and password.'
+          );
+          return;
+        }
+        const state = generateAuthState();
+        try {
+          window.localStorage.setItem(
+            PENDING_ANDROID_AUTH_KEY,
+            JSON.stringify({
+              state,
+              rememberOffline,
+              expiresAt: Date.now() + 10 * 60 * 1000,
+            })
+          );
+        } catch {
+          // ignore storage errors
+        }
+        const params = new URLSearchParams({
+          platform: 'android',
+          state,
+          callback: 'ledgersheet://auth-callback',
+        });
+        if (hint) params.set('login_hint', hint);
+        const bridgeUrl = `${resolveAiApiUrl('/api/google-auth-bridge')}?${params.toString()}`;
+        setAuthNotice(
+          'Complete Google sign-in in your browser, then tap Return to App if it does not switch back automatically.'
+        );
+        openExternalBrowserUrl(bridgeUrl);
+        return;
       }
+
+      if (isDesktopPackagedRuntime()) {
+        const bridgeAvailable = await probeGoogleAuthBridge();
+        if (bridgeAvailable) {
+          const state = generateAuthState();
+          const params = new URLSearchParams({
+            platform: 'desktop',
+            state,
+            callback: 'http://localhost:47615/google-auth-callback',
+          });
+          if (hint) params.set('login_hint', hint);
+          const bridgeUrl = `${resolveAiApiUrl('/api/google-auth-bridge')}?${params.toString()}`;
+          const pollRunId = desktopPollRunIdRef.current + 1;
+          desktopPollRunIdRef.current = pollRunId;
+
+          setAuthNotice('Complete Google sign-in in your browser window to return automatically.');
+          setAuthLoading(false);
+          openExternalBrowserUrl(bridgeUrl);
+
+          void (async () => {
+            try {
+              const deadline = Date.now() + 120_000;
+              while (Date.now() < deadline && desktopPollRunIdRef.current === pollRunId) {
+                await new Promise((resolve) => window.setTimeout(resolve, 1000));
+                if (desktopPollRunIdRef.current !== pollRunId || auth.currentUser) return;
+
+                let pollRes: Response;
+                try {
+                  pollRes = await fetch(`/google-auth-poll?state=${encodeURIComponent(state)}`, {
+                    cache: 'no-store',
+                  });
+                } catch {
+                  continue;
+                }
+                if (!pollRes.ok) {
+                  throw new Error('Could not complete Google sign-in handoff.');
+                }
+                const payload = (await pollRes.json()) as {
+                  status?: string;
+                  idToken?: string;
+                  accessToken?: string;
+                  error?: string;
+                };
+                if (payload.status === 'pending') continue;
+                if (payload.status === 'error') {
+                  if (payload.error === 'cancelled') {
+                    setAuthNotice('Google sign-in was cancelled.');
+                    return;
+                  }
+                  throw new Error(payload.error || 'Google sign-in failed.');
+                }
+                if (payload.status === 'complete') {
+                  setAuthLoading(true);
+                  const signedInUser = await signInWithGoogleTokens(
+                    payload.idToken,
+                    payload.accessToken
+                  );
+                  completeSignedInGoogleUser(signedInUser, rememberOffline);
+                  setAuthLoading(false);
+                  return;
+                }
+              }
+              if (desktopPollRunIdRef.current === pollRunId && !auth.currentUser) {
+                setAuthNotice(null);
+                setAuthError('Google sign-in timed out. Please try again.');
+              }
+            } catch (pollErr) {
+              if (desktopPollRunIdRef.current === pollRunId && !auth.currentUser) {
+                recordAuthAuditEvent({
+                  actor: 'Google User',
+                  method: 'google',
+                  outcome: 'failed',
+                  detail: formatAuthError(pollErr),
+                });
+                setAuthNotice(null);
+                setAuthError(formatAuthError(pollErr));
+                setAuthLoading(false);
+              }
+            }
+          })();
+          return;
+        }
+      }
+
+      const result = await signInWithGoogleAccount(hint);
+      if (result.redirected || !result.user) {
+        setAuthNotice('Redirecting to Google sign-in...');
+        return;
+      }
+      completeSignedInGoogleUser(result.user, rememberOffline);
     } catch (err) {
       recordAuthAuditEvent({
         actor: 'Google User',
@@ -1108,6 +1446,7 @@ function WorkbookApp() {
         outcome: 'failed',
         detail: formatAuthError(err),
       });
+      setAuthNotice(null);
       setAuthError(formatAuthError(err));
     } finally {
       setAuthLoading(false);

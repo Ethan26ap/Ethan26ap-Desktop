@@ -32,6 +32,7 @@ public class MainActivity extends Activity {
     private volatile boolean updating = false;
     private volatile boolean destroyed = false;
     private volatile String lastUpdateTag = "";
+    private volatile String pendingGoogleAuthUrl = null;
     private Runnable pendingRestart = null;
 
     @Override
@@ -53,7 +54,34 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
         web.loadUrl(HOME);
+        handleIncomingIntent(getIntent());
         handler.post(updater);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingIntent(intent);
+    }
+
+    private void handleIncomingIntent(Intent intent) {
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data == null) return;
+        if ("ledgersheet".equalsIgnoreCase(data.getScheme()) && "auth-callback".equalsIgnoreCase(data.getHost())) {
+            final String fullUrl = data.toString();
+            pendingGoogleAuthUrl = fullUrl;
+            final String js = "window.__ledgerOnGoogleAuthCallback && window.__ledgerOnGoogleAuthCallback("
+                    + JSONObject.quote(fullUrl) + ");";
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    if (!destroyed && web != null) {
+                        web.evaluateJavascript(js, null);
+                    }
+                }
+            });
+        }
     }
 
     private static byte[] read(InputStream in) throws IOException {
@@ -352,6 +380,13 @@ public class MainActivity extends Activity {
                     openOutside(url);
                 }
             });
+        }
+
+        @JavascriptInterface
+        public String consumePendingGoogleAuth() {
+            String url = pendingGoogleAuthUrl;
+            pendingGoogleAuthUrl = null;
+            return url != null ? url : "";
         }
 
         @JavascriptInterface

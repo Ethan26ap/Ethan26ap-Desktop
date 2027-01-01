@@ -2,10 +2,13 @@ import { initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   setPersistence,
+  signInWithCredential,
   signInWithPopup,
+  signInWithRedirect,
   type User,
 } from 'firebase/auth';
 import {
@@ -143,9 +146,19 @@ export const auth = getAuth(app);
 void setPersistence(auth, browserLocalPersistence).catch(() => {
   // Fallback silently if browser blocks persistent storage
 });
+export const loginGoogleProvider = new GoogleAuthProvider();
 export const googleProvider = new GoogleAuthProvider();
 
 const LAST_WORKSPACE_EMAIL_KEY = 'workspace_last_email';
+
+function saveLastWorkspaceEmail(email: string | null | undefined): void {
+  if (!email) return;
+  try {
+    window.localStorage.setItem(LAST_WORKSPACE_EMAIL_KEY, email);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function getLastWorkspaceEmail(): string {
   try {
@@ -278,15 +291,61 @@ export async function connectGoogleWorkspace(
   if (!credential?.accessToken) {
     throw new Error('Could not obtain a Google Workspace access token. Please allow pop-ups and try again.');
   }
-  if (result.user.email) {
-    try {
-      window.localStorage.setItem(LAST_WORKSPACE_EMAIL_KEY, result.user.email);
-    } catch {
-      // ignore storage errors
-    }
-  }
+  saveLastWorkspaceEmail(result.user.email);
   setWorkspaceAccessToken(credential.accessToken);
   return { user: result.user, accessToken: credential.accessToken };
+}
+
+/**
+ * Signs into Firebase Auth using a Google OAuth ID token and/or access token
+ * obtained from the hosted system-browser authentication bridge (desktop/Android).
+ */
+export async function signInWithGoogleTokens(
+  idToken?: string,
+  accessToken?: string
+): Promise<User> {
+  const cleanIdToken = idToken?.trim() || null;
+  const cleanAccessToken = accessToken?.trim() || null;
+  if (!cleanIdToken && !cleanAccessToken) {
+    throw new Error('Google sign-in did not return a valid credential token.');
+  }
+  const credential = GoogleAuthProvider.credential(cleanIdToken, cleanAccessToken);
+  const result = await signInWithCredential(auth, credential);
+  saveLastWorkspaceEmail(result.user.email);
+  return result.user;
+}
+
+/**
+ * Standard Google sign-in requesting only basic profile/email scopes (not the 45 Workspace scopes).
+ * Uses signInWithPopup with automatic fallback to signInWithRedirect if pop-ups are blocked.
+ */
+export async function signInWithGoogleAccount(
+  loginHintEmail?: string
+): Promise<{ user: User; redirected: false } | { user: null; redirected: true }> {
+  const hint = (loginHintEmail || auth.currentUser?.email || getLastWorkspaceEmail()).trim();
+  loginGoogleProvider.setCustomParameters(hint ? { login_hint: hint } : {});
+  try {
+    const result = await signInWithPopup(auth, loginGoogleProvider);
+    saveLastWorkspaceEmail(result.user.email);
+    return { user: result.user, redirected: false };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      await signInWithRedirect(auth, loginGoogleProvider);
+      return { user: null, redirected: true };
+    }
+    throw err;
+  }
+}
+
+export async function consumePendingGoogleRedirect(): Promise<User | null> {
+  const result = await getRedirectResult(auth);
+  if (!result?.user) return null;
+  saveLastWorkspaceEmail(result.user.email);
+  return result.user;
 }
 
 export const WORKSPACE_PROJECT_ID = firebaseConfig.projectId;

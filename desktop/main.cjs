@@ -64,16 +64,28 @@ function createWindow() {
     backgroundColor: '#FAFBF9', autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
+  const isAuthHost = (host) =>
+    host === 'accounts.google.com' ||
+    host.endsWith('.google.com') ||
+    host.endsWith('.firebaseapp.com') ||
+    host.endsWith('.web.app');
+
   win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('about:')) return { action: 'allow' };
     let host = '';
     try { host = new URL(url).hostname; } catch { return { action: 'deny' }; }
-    // Sign-in popups stay inside the app; every other link opens in the normal browser.
-    if (url === 'about:blank' || host === 'accounts.google.com' || host.endsWith('.firebaseapp.com')) return { action: 'allow' };
+    // Firebase/Google sign-in popups stay inside the app; other links (including /api/google-auth-bridge) open in the system browser.
+    if (isAuthHost(host)) return { action: 'allow' };
     if (/^(https:|mailto:|tel:)/.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith(`${ORIGIN}/`)) event.preventDefault();
+    if (url.startsWith(`${ORIGIN}/`) || url.startsWith('about:')) return;
+    try {
+      const host = new URL(url).hostname;
+      if (isAuthHost(host)) return;
+    } catch { /* block invalid URLs */ }
+    event.preventDefault();
   });
   win.loadURL(ORIGIN);
 }

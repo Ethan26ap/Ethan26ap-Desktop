@@ -36,7 +36,7 @@ const linkScript = `(() => {
   const external = (url) => {
     try {
       const u = new URL(url, location.href);
-      if (u.hostname === 'accounts.google.com' || u.hostname.endsWith('.firebaseapp.com')) return null;
+      if (u.protocol === 'about:' || u.hostname === 'accounts.google.com' || u.hostname.endsWith('.google.com') || u.hostname.endsWith('.firebaseapp.com') || u.hostname.endsWith('.web.app')) return null;
       if (u.protocol === 'mailto:' || u.protocol === 'tel:' || (u.protocol === 'https:' && u.origin !== location.origin)) return u.href;
     } catch {}
     return null;
@@ -64,6 +64,7 @@ const updateBridgeScript = `(() => {
   };
   window.ledgerDesktop = Object.assign(window.ledgerDesktop || { isDesktop: true }, {
     updateNow: () => window.ledgerUpdateNow(),
+    openExternal: (url) => window.ledgerOpen(url),
   });
 })();`
 

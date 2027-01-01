@@ -8,7 +8,11 @@ export interface NativeUpdateStatus {
 
 export interface LedgerDesktopBridge {
   isDesktop: true;
+  isAndroid?: boolean;
   updateNow?: () => void | Promise<void>;
+  openExternal?: (url: string) => void;
+  supportsExternalGoogleAuth?: boolean;
+  consumePendingGoogleAuth?: () => string;
 }
 
 declare global {
@@ -16,6 +20,7 @@ declare global {
     ledgerDesktop?: LedgerDesktopBridge;
     __ledgerUpdateStatus?: NativeUpdateStatus;
     __ledgerOnUpdateStatus?: (status: NativeUpdateStatus) => void;
+    __ledgerOnGoogleAuthCallback?: (callbackUrl: string) => void;
   }
 }
 

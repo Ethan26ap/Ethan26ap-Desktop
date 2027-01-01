@@ -1,4 +1,20 @@
-window.ledgerDesktop = { isDesktop: true };
+window.ledgerDesktop = {
+  isDesktop: true,
+  isAndroid: true,
+  openExternal: function (url) {
+    if (typeof Android !== 'undefined' && typeof Android.open === 'function' && url) {
+      Android.open(String(url));
+    }
+  },
+  supportsExternalGoogleAuth:
+    typeof Android !== 'undefined' && typeof Android.consumePendingGoogleAuth === 'function',
+  consumePendingGoogleAuth: function () {
+    if (typeof Android !== 'undefined' && typeof Android.consumePendingGoogleAuth === 'function') {
+      return Android.consumePendingGoogleAuth() || '';
+    }
+    return '';
+  }
+};
 (function () {
   // Shared update interface (matches desktop launcher)
   window.__ledgerOnUpdateStatus = function (status) {
@@ -12,15 +28,11 @@ window.ledgerDesktop = { isDesktop: true };
   }
   // Printing
   window.print = function () { Android.print(); };
-  // Links to other sites open in the phone's browser; Google sign-in cannot run inside the app.
+  // External links open in the system browser so OAuth and external forms run outside WebView.
   var nativeOpen = window.open.bind(window);
   window.open = function (url) {
     if (url) {
       var u = new URL(url, location.href);
-      if (u.hostname === 'accounts.google.com' || u.hostname.endsWith('.firebaseapp.com')) {
-        alert('Google sign-in is not available in the Android app. Please use email and password.');
-        return null;
-      }
       if (/^(https?|mailto|tel|whatsapp):$/.test(u.protocol) && u.origin !== location.origin) {
         Android.open(u.href);
         return { closed: false, focus: function () {}, close: function () {} };

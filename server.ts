@@ -158,13 +158,19 @@ async function createApp() {
     'http://127.0.0.1:47615',
   ]);
   app.use(
-    ['/api/ai-chat-stream', '/api/ai-chat', '/api/ai-team-explain', '/api/marketing-agent'],
+    [
+      '/api/ai-chat-stream',
+      '/api/ai-chat',
+      '/api/ai-team-explain',
+      '/api/marketing-agent',
+      '/api/google-auth-bridge',
+    ],
     (req, res, next) => {
       const origin = req.headers.origin;
       if (origin && ALLOWED_AI_ORIGINS.has(origin)) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
-        res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
       }
       if (req.method === 'OPTIONS') {
@@ -177,6 +183,321 @@ async function createApp() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, assistant: 'Ethan' });
+  });
+
+  // Short-lived single-use in-memory store for Electron desktop loopback Google auth handoff.
+  interface DesktopGoogleAuthEntry {
+    status: 'complete' | 'error';
+    idToken?: string;
+    accessToken?: string;
+    error?: string;
+    expiresAt: number;
+  }
+  const desktopGoogleAuthStore = new Map<string, DesktopGoogleAuthEntry>();
+  const isValidGoogleAuthState = (value: unknown): value is string =>
+    typeof value === 'string' && /^[a-zA-Z0-9_-]{16,128}$/.test(value);
+
+  const pruneExpiredDesktopAuth = (now: number) => {
+    for (const [key, entry] of desktopGoogleAuthStore.entries()) {
+      if (now >= entry.expiresAt) {
+        desktopGoogleAuthStore.delete(key);
+      }
+    }
+  };
+
+  const ALLOWED_DESKTOP_AUTH_CALLBACKS = new Set([
+    'http://localhost:47615/google-auth-callback',
+    'http://127.0.0.1:47615/google-auth-callback',
+  ]);
+  const ALLOWED_ANDROID_AUTH_CALLBACKS = new Set(['ledgersheet://auth-callback']);
+
+  app.get('/api/google-auth-bridge', (req, res) => {
+    if (req.query.ping === '1') {
+      res.json({ ok: true });
+      return;
+    }
+
+    const platform = typeof req.query.platform === 'string' ? req.query.platform.trim() : '';
+    const callback = typeof req.query.callback === 'string' ? req.query.callback.trim() : '';
+    const state = typeof req.query.state === 'string' ? req.query.state.trim() : '';
+    const loginHint =
+      typeof req.query.login_hint === 'string' ? req.query.login_hint.trim().slice(0, 160) : '';
+
+    const callbackAllowed =
+      (platform === 'desktop' && ALLOWED_DESKTOP_AUTH_CALLBACKS.has(callback)) ||
+      (platform === 'android' && ALLOWED_ANDROID_AUTH_CALLBACKS.has(callback));
+
+    if (!callbackAllowed || !isValidGoogleAuthState(state)) {
+      res.status(400).type('text/html').send(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Invalid Sign-In Request</title></head>
+<body style="font-family:system-ui,-apple-system,sans-serif;background:#FAFBF9;color:#1C0E05;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;">
+  <div style="max-width:420px;background:#fff;border:1px solid #E2E8F0;border-radius:16px;padding:28px;text-align:center;">
+    <h1 style="font-size:18px;margin:0 0 8px;color:#184C35;">Invalid Google Sign-In Request</h1>
+    <p style="font-size:14px;color:#475569;margin:0;">This sign-in link is missing a valid app callback or security state. Please close this tab and try again from the app.</p>
+  </div>
+</body></html>`);
+      return;
+    }
+
+    let firebasePublicConfig: Record<string, string> | null = null;
+    try {
+      const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+      const rawCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Record<string, unknown>;
+      firebasePublicConfig = {
+        apiKey: String(rawCfg.apiKey || ''),
+        authDomain: String(rawCfg.authDomain || ''),
+        projectId: String(rawCfg.projectId || ''),
+        appId: String(rawCfg.appId || ''),
+        storageBucket: String(rawCfg.storageBucket || ''),
+        messagingSenderId: String(rawCfg.messagingSenderId || ''),
+      };
+    } catch {
+      firebasePublicConfig = null;
+    }
+
+    if (!firebasePublicConfig || !firebasePublicConfig.apiKey || !firebasePublicConfig.authDomain) {
+      res.status(503).type('text/plain').send('Firebase configuration is unavailable on this server.');
+      return;
+    }
+
+    const safeJsonPayload = JSON.stringify({
+      firebaseConfig: firebasePublicConfig,
+      callback,
+      state,
+      platform,
+      loginHint,
+    })
+      .replace(/</g, '\\u003c')
+      .replace(/>/g, '\\u003e')
+      .replace(/&/g, '\\u0026');
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.type('text/html').send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Google Sign-In · UG Online Produce Store</title>
+  <style>
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#FAFBF9;color:#1C0E05;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;}
+    .card{width:100%;max-width:420px;background:#fff;border:1px solid #DCE5DF;border-radius:18px;box-shadow:0 12px 30px rgba(24,76,53,.08);overflow:hidden;}
+    .head{background:linear-gradient(135deg,#184C35,#133B29);color:#fff;padding:22px 24px;}
+    .head small{display:block;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#D4A92A;font-weight:700;margin-bottom:6px;}
+    .head h1{margin:0;font-size:20px;font-weight:700;}
+    .body{padding:24px;}
+    .desc{margin:0 0 18px;font-size:14px;line-height:1.5;color:#475569;}
+    .btn{width:100%;height:46px;border:none;border-radius:10px;background:#184C35;color:#fff;font-size:14px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;text-decoration:none;box-sizing:border-box;}
+    .btn:hover{background:#133D2A;}
+    .btn:disabled{opacity:.65;cursor:wait;}
+    .btn-alt{margin-top:10px;background:#EEF5F1;color:#184C35;border:1px solid #C5DDD0;height:40px;font-size:13px;}
+    .status{margin-top:14px;padding:10px 12px;border-radius:10px;font-size:13px;line-height:1.45;display:none;}
+    .status.info{display:block;background:#EEF5F1;color:#184C35;border:1px solid #C5DDD0;}
+    .status.err{display:block;background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA;}
+    .hidden{display:none!important;}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="head">
+      <small>UG Online Produce Store</small>
+      <h1>Continue with Google</h1>
+    </div>
+    <div class="body">
+      <p class="desc" id="descText">Tap below to select your Google account securely, then you will return straight to the app.</p>
+      <button type="button" id="googleBtn" class="btn">Choose Google Account</button>
+      <a id="returnBtn" class="btn hidden" href="#">Return to App</a>
+      <button type="button" id="cancelBtn" class="btn btn-alt">Cancel and Return</button>
+      <div id="statusBox" class="status"></div>
+    </div>
+  </div>
+  <script id="bridge-config" type="application/json">${safeJsonPayload}</script>
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js';
+    import {
+      getAuth,
+      GoogleAuthProvider,
+      signInWithPopup,
+      signInWithRedirect,
+      getRedirectResult,
+    } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js';
+
+    const cfg = JSON.parse(document.getElementById('bridge-config').textContent);
+    const app = initializeApp(cfg.firebaseConfig);
+    const auth = getAuth(app);
+    const provider = new GoogleAuthProvider();
+    if (cfg.loginHint) {
+      provider.setCustomParameters({ login_hint: cfg.loginHint });
+    }
+
+    const googleBtn = document.getElementById('googleBtn');
+    const returnBtn = document.getElementById('returnBtn');
+    const cancelBtn = document.getElementById('cancelBtn');
+    const statusBox = document.getElementById('statusBox');
+    const descText = document.getElementById('descText');
+
+    function setStatus(kind, msg) {
+      statusBox.className = 'status ' + kind;
+      statusBox.textContent = msg;
+    }
+
+    function finishWithParams(extraParams) {
+      const params = new URLSearchParams({ state: cfg.state, ...extraParams });
+      const targetUrl = cfg.callback + '#' + params.toString();
+      returnBtn.href = targetUrl;
+      returnBtn.classList.remove('hidden');
+      googleBtn.classList.add('hidden');
+      cancelBtn.classList.add('hidden');
+      window.location.replace(targetUrl);
+    }
+
+    function handleAuthResult(result) {
+      const cred = GoogleAuthProvider.credentialFromResult(result);
+      if (!cred || (!cred.idToken && !cred.accessToken)) {
+        throw new Error('Google sign-in did not return a credential token. Please try again.');
+      }
+      descText.textContent = 'Signed in as ' + (result.user?.email || 'your Google account') + '. Returning to the app...';
+      setStatus('info', 'If the app does not open automatically, tap Return to App below.');
+      finishWithParams({
+        id_token: cred.idToken || '',
+        access_token: cred.accessToken || '',
+      });
+    }
+
+    cancelBtn.addEventListener('click', () => {
+      finishWithParams({ error: 'cancelled' });
+    });
+
+    googleBtn.addEventListener('click', async () => {
+      googleBtn.disabled = true;
+      setStatus('info', 'Waiting for Google sign-in...');
+      try {
+        const result = await signInWithPopup(auth, provider);
+        handleAuthResult(result);
+      } catch (err) {
+        const code = err && err.code ? String(err.code) : '';
+        if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+          setStatus('info', 'Redirecting to Google sign-in...');
+          await signInWithRedirect(auth, provider);
+          return;
+        }
+        googleBtn.disabled = false;
+        setStatus('err', (err && err.message ? String(err.message).replace('Firebase: ', '') : 'Google sign-in failed.'));
+      }
+    });
+
+    try {
+      const redirectResult = await getRedirectResult(auth);
+      if (redirectResult) {
+        handleAuthResult(redirectResult);
+      }
+    } catch (err) {
+      setStatus('err', err && err.message ? String(err.message).replace('Firebase: ', '') : 'Could not complete Google sign-in.');
+    }
+  </script>
+</body>
+</html>`);
+  });
+
+  app.get('/google-auth-callback', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.type('text/html').send(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Returning to UG Online Produce Store</title></head>
+<body style="font-family:system-ui,-apple-system,sans-serif;background:#FAFBF9;color:#1C0E05;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;">
+  <div style="max-width:420px;background:#fff;border:1px solid #DCE5DF;border-radius:16px;padding:28px;text-align:center;">
+    <h1 id="title" style="font-size:18px;margin:0 0 8px;color:#184C35;">Completing Google Sign-In...</h1>
+    <p id="msg" style="font-size:14px;color:#475569;margin:0;">Please wait a moment.</p>
+  </div>
+  <script>
+    (async () => {
+      const rawHash = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
+      const params = new URLSearchParams(rawHash);
+      try { history.replaceState(null, '', '/google-auth-callback'); } catch {}
+      const state = params.get('state') || '';
+      const idToken = params.get('id_token') || '';
+      const accessToken = params.get('access_token') || '';
+      const error = params.get('error') || '';
+      const titleEl = document.getElementById('title');
+      const msgEl = document.getElementById('msg');
+      if (!state) {
+        titleEl.textContent = 'Sign-In Session Missing';
+        msgEl.textContent = 'You can close this tab and try again in the desktop app.';
+        return;
+      }
+      try {
+        const res = await fetch('/google-auth-complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state, idToken, accessToken, error }),
+        });
+        if (!res.ok) throw new Error('Could not deliver sign-in token');
+        if (error) {
+          titleEl.textContent = 'Sign-In Cancelled';
+          msgEl.textContent = 'You can close this browser tab and return to UG Online Produce Store.';
+        } else {
+          titleEl.textContent = 'Google Sign-In Complete';
+          msgEl.textContent = 'You can close this browser tab and return to UG Online Produce Store.';
+          try { window.close(); } catch {}
+        }
+      } catch {
+        titleEl.textContent = 'Could Not Return to App';
+        msgEl.textContent = 'Please close this tab and try signing in again inside the desktop app.';
+      }
+    })();
+  </script>
+</body>
+</html>`);
+  });
+
+  app.post('/google-auth-complete', (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const state = body.state;
+    const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
+    const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
+    const error = typeof body.error === 'string' ? body.error.trim().slice(0, 300) : '';
+
+    if (!isValidGoogleAuthState(state) || (!error && !idToken && !accessToken)) {
+      res.status(400).json({ error: 'Invalid sign-in callback payload.' });
+      return;
+    }
+
+    const now = Date.now();
+    pruneExpiredDesktopAuth(now);
+    if (desktopGoogleAuthStore.size >= 20) {
+      const oldestKey = desktopGoogleAuthStore.keys().next().value;
+      if (oldestKey) desktopGoogleAuthStore.delete(oldestKey);
+    }
+
+    desktopGoogleAuthStore.set(state, {
+      status: error ? 'error' : 'complete',
+      idToken: error ? undefined : idToken,
+      accessToken: error ? undefined : accessToken,
+      error: error || undefined,
+      expiresAt: now + 2 * 60 * 1000,
+    });
+    res.json({ ok: true });
+  });
+
+  app.get('/google-auth-poll', (req, res) => {
+    const state = req.query.state;
+    if (!isValidGoogleAuthState(state)) {
+      res.status(400).json({ error: 'Invalid state.' });
+      return;
+    }
+    const now = Date.now();
+    pruneExpiredDesktopAuth(now);
+    const entry = desktopGoogleAuthStore.get(state);
+    if (!entry) {
+      res.json({ status: 'pending' });
+      return;
+    }
+    desktopGoogleAuthStore.delete(state);
+    res.json({
+      status: entry.status,
+      idToken: entry.idToken,
+      accessToken: entry.accessToken,
+      error: entry.error,
+    });
   });
 
   app.get('/api/geocode', async (req, res) => {

@@ -52,7 +52,87 @@ var (
 	restartRequested  atomic.Bool
 	serverListener    net.Listener
 	closeListenerOnce sync.Once
+	googleAuthMu      sync.Mutex
+	googleAuthResults = make(map[string]googleAuthEntry)
 )
+
+type googleAuthEntry struct {
+	Status      string    `json:"status"`
+	IDToken     string    `json:"idToken,omitempty"`
+	AccessToken string    `json:"accessToken,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	ExpiresAt   time.Time `json:"-"`
+}
+
+const googleAuthCallbackHTML = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Returning to UG Online Produce Store</title></head>
+<body style="font-family:system-ui,-apple-system,sans-serif;background:#FAFBF9;color:#1C0E05;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;">
+  <div style="max-width:420px;background:#fff;border:1px solid #DCE5DF;border-radius:16px;padding:28px;text-align:center;">
+    <h1 id="title" style="font-size:18px;margin:0 0 8px;color:#184C35;">Completing Google Sign-In...</h1>
+    <p id="msg" style="font-size:14px;color:#475569;margin:0;">Please wait a moment.</p>
+  </div>
+  <script>
+    (async () => {
+      const rawHash = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
+      const params = new URLSearchParams(rawHash);
+      try { history.replaceState(null, '', '/google-auth-callback'); } catch {}
+      const state = params.get('state') || '';
+      const idToken = params.get('id_token') || '';
+      const accessToken = params.get('access_token') || '';
+      const error = params.get('error') || '';
+      const titleEl = document.getElementById('title');
+      const msgEl = document.getElementById('msg');
+      if (!state) {
+        titleEl.textContent = 'Sign-In Session Missing';
+        msgEl.textContent = 'You can close this tab and try again in the desktop app.';
+        return;
+      }
+      try {
+        const res = await fetch('/google-auth-complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state, idToken, accessToken, error }),
+        });
+        if (!res.ok) throw new Error('Could not deliver sign-in token');
+        if (error) {
+          titleEl.textContent = 'Sign-In Cancelled';
+          msgEl.textContent = 'You can close this browser tab and return to UG Online Produce Store.';
+        } else {
+          titleEl.textContent = 'Google Sign-In Complete';
+          msgEl.textContent = 'You can close this browser tab and return to UG Online Produce Store.';
+          try { window.close(); } catch {}
+        }
+      } catch {
+        titleEl.textContent = 'Could Not Return to App';
+        msgEl.textContent = 'Please close this tab and try signing in again inside the desktop app.';
+      }
+    })();
+  </script>
+</body>
+</html>`
+
+func isValidAuthState(s string) bool {
+	if len(s) < 16 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func pruneExpiredAuthLocked(now time.Time) {
+	for k, v := range googleAuthResults {
+		if now.After(v.ExpiresAt) {
+			delete(googleAuthResults, k)
+		}
+	}
+}
 
 func releasePort() {
 	closeListenerOnce.Do(func() {
@@ -275,6 +355,93 @@ func handler(files fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
 		switch {
+		case r.URL.Path == "/google-auth-callback":
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write([]byte(googleAuthCallbackHTML))
+		case r.URL.Path == "/google-auth-complete":
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method != http.MethodPost {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				w.Write([]byte(`{"error":"Method not allowed"}`))
+				return
+			}
+			body, err := io.ReadAll(io.LimitReader(r.Body, 32*1024))
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(`{"error":"Invalid request body"}`))
+				return
+			}
+			var payload struct {
+				State       string `json:"state"`
+				IDToken     string `json:"idToken"`
+				AccessToken string `json:"accessToken"`
+				Error       string `json:"error"`
+			}
+			if err := json.Unmarshal(body, &payload); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(`{"error":"Invalid JSON"}`))
+				return
+			}
+			payload.State = strings.TrimSpace(payload.State)
+			payload.IDToken = strings.TrimSpace(payload.IDToken)
+			payload.AccessToken = strings.TrimSpace(payload.AccessToken)
+			payload.Error = strings.TrimSpace(payload.Error)
+			if !isValidAuthState(payload.State) || (payload.Error == "" && payload.IDToken == "" && payload.AccessToken == "") {
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(`{"error":"Invalid sign-in callback payload"}`))
+				return
+			}
+			now := time.Now()
+			googleAuthMu.Lock()
+			pruneExpiredAuthLocked(now)
+			if len(googleAuthResults) >= 20 {
+				for k := range googleAuthResults {
+					delete(googleAuthResults, k)
+					break
+				}
+			}
+			status := "complete"
+			if payload.Error != "" {
+				status = "error"
+			}
+			googleAuthResults[payload.State] = googleAuthEntry{
+				Status:      status,
+				IDToken:     payload.IDToken,
+				AccessToken: payload.AccessToken,
+				Error:       payload.Error,
+				ExpiresAt:   now.Add(2 * time.Minute),
+			}
+			googleAuthMu.Unlock()
+			if payload.Error == "" {
+				go focusWindow()
+			}
+			w.Write([]byte(`{"ok":true}`))
+		case r.URL.Path == "/google-auth-poll":
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method != http.MethodGet {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				w.Write([]byte(`{"error":"Method not allowed"}`))
+				return
+			}
+			state := strings.TrimSpace(r.URL.Query().Get("state"))
+			if !isValidAuthState(state) {
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(`{"error":"Invalid state"}`))
+				return
+			}
+			googleAuthMu.Lock()
+			pruneExpiredAuthLocked(time.Now())
+			entry, ok := googleAuthResults[state]
+			if ok {
+				delete(googleAuthResults, state)
+			}
+			googleAuthMu.Unlock()
+			if !ok {
+				w.Write([]byte(`{"status":"pending"}`))
+				return
+			}
+			json.NewEncoder(w).Encode(entry)
 		case strings.HasPrefix(r.URL.Path, "/api/"):
 			w.Header().Set("Content-Type", "application/json")
 			if r.URL.Path == "/api/whatsapp/send-salary" {
