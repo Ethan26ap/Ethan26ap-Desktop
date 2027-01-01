@@ -1,6 +1,6 @@
 {
-  "name": "LedgerSheet — Business Workbook & Dashboard",
-  "description": "A professional business workbook with vertically aligned left-hand sheet tabs, dynamic executive business profile dashboard, and structured data entry forms for sales, expenses, inventory, customers, and payroll.",
+  "name": "UG Online Produce Store",
+  "description": "UG Online Produce Store — business workbook, POS, inventory, customers, credit ledger, and financial dashboards.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

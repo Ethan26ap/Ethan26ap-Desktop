@@ -368,7 +368,7 @@ export async function createLedgerSpreadsheet(
   title?: string
 ): Promise<SpreadsheetMeta> {
   const bizName = data.profile?.businessName?.trim() || 'Ethan Grain & Produce Store';
-  const sheetTitle = title?.trim() || `${bizName} — LedgerSheet (${todayISO()})`;
+  const sheetTitle = title?.trim() || `${bizName} — UG Online Produce Store (${todayISO()})`;
   const tabDefs: Array<{ title: string; dataset: WorkbookExportDataset }> = [
     { title: 'Online Orders', dataset: 'onlineOrders' },
     { title: 'Inventory', dataset: 'inventory' },

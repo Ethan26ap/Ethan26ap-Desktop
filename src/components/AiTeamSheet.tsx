@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ClipboardCopy,
   Info,
+  Megaphone,
   Receipt,
   Settings2,
   ShieldAlert,
@@ -17,6 +18,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { auth } from '../firebase';
+import { resolveAiApiUrl } from '../lib/aiApiClient';
 import {
   DEFAULT_AI_TEAM_CONFIG,
   runAiTeamAnalysis,
@@ -25,12 +27,14 @@ import {
   type AiTeamSeverity,
 } from '../lib/aiTeamEngine';
 import { formatMoney } from '../lib/formatters';
-import type { SheetId, WorkbookData } from '../types/workbook';
+import type { CustomerRecord, SheetId, WorkbookData } from '../types/workbook';
+import { MarketingAgentPanel } from './MarketingAgentPanel';
 
 interface AiTeamSheetProps {
   data: WorkbookData;
   isOwner: boolean;
   onNavigate: (sheet: SheetId) => void;
+  onSaveCustomer?: (customer: CustomerRecord, patch: Partial<CustomerRecord>) => Promise<void>;
   readOnly?: boolean;
 }
 
@@ -78,6 +82,7 @@ export const AiTeamSheet: React.FC<AiTeamSheetProps> = ({
   data,
   isOwner,
   onNavigate,
+  onSaveCustomer,
   readOnly = false,
 }) => {
   const ownerKey = data.profile?.ownerId || 'default';
@@ -87,9 +92,8 @@ export const AiTeamSheet: React.FC<AiTeamSheetProps> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(() => (typeof navigator !== 'undefined' ? navigator.onLine : false));
 
-  // Gemini online-only explanation/drafting state (never used offline or in desktop/Android)
-  const isDesktopOrAndroid = typeof window !== 'undefined' && Boolean(window.ledgerDesktop);
-  const canUseGeminiOnline = isOnline && !isDesktopOrAndroid && !readOnly;
+  // Gemini runs online across web, desktop, and Android via the server-side proxy (never offline)
+  const canUseGeminiOnline = isOnline && !readOnly;
 
   const [aiExplanations, setAiExplanations] = useState<Partial<Record<AiTeamAssistantId | 'summary', string>>>({});
   const [aiLoadingKey, setAiLoadingKey] = useState<string | null>(null);
@@ -183,9 +187,10 @@ export const AiTeamSheet: React.FC<AiTeamSheetProps> = ({
     { id: 'debt', label: 'Debt Collector', icon: Wallet, severity: report.assistants.debt.severity, risk: report.assistants.debt.moneyAtRiskUgx },
     { id: 'expenses', label: 'Expense Controller', icon: Receipt, severity: report.assistants.expenses.severity, risk: report.assistants.expenses.moneyAtRiskUgx },
     { id: 'sales', label: 'Sales Manager', icon: Users, severity: report.assistants.sales.severity, risk: report.assistants.sales.moneyAtRiskUgx },
+    { id: 'marketing', label: 'Marketing Agent', icon: Megaphone, severity: 'ok', risk: 0 },
   ];
 
-  const current = report.assistants[activeAssistant];
+  const current = activeAssistant === 'marketing' ? null : report.assistants[activeAssistant];
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -198,7 +203,7 @@ export const AiTeamSheet: React.FC<AiTeamSheetProps> = ({
   };
 
   const callGeminiExplain = async (target: AiTeamAssistantId | 'summary') => {
-    if (!canUseGeminiOnline) return;
+    if (!canUseGeminiOnline || target === 'marketing') return;
     setAiError(null);
     setAiLoadingKey(target);
     try {
@@ -242,7 +247,7 @@ export const AiTeamSheet: React.FC<AiTeamSheetProps> = ({
               recommendedAction: `${report.assistants[target].recommendedAction.title}: ${report.assistants[target].recommendedAction.detail}`,
             };
 
-      const res = await fetch('/api/ai-team-explain', {
+      const res = await fetch(resolveAiApiUrl('/api/ai-team-explain'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -275,7 +280,7 @@ export const AiTeamSheet: React.FC<AiTeamSheetProps> = ({
       if (!token) {
         throw new Error('Sign in with your verified owner account to draft messages with Gemini.');
       }
-      const res = await fetch('/api/ai-team-explain', {
+      const res = await fetch(resolveAiApiUrl('/api/ai-team-explain'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -344,7 +349,7 @@ export const AiTeamSheet: React.FC<AiTeamSheetProps> = ({
           {!canUseGeminiOnline && (
             <span className="inline-flex items-center gap-1.5 text-xs text-slate-600 pr-1">
               <WifiOff className="w-3.5 h-3.5" />
-              <span>{isDesktopOrAndroid ? 'Offline mode (Gemini online only)' : 'Offline'}</span>
+              <span>Offline</span>
             </span>
           )}
           <button
@@ -584,6 +589,20 @@ export const AiTeamSheet: React.FC<AiTeamSheetProps> = ({
 
       {/* Active Assistant Detail Panel */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {activeAssistant === 'marketing' || !current ? (
+          <div className="p-5">
+            <MarketingAgentPanel
+              data={data}
+              config={config}
+              currency={currency}
+              isOnline={isOnline}
+              readOnly={readOnly}
+              onNavigate={onNavigate}
+              onSaveCustomer={onSaveCustomer}
+            />
+          </div>
+        ) : (
+        <>
         {/* Top Assistant Bar */}
         <div className="p-5 border-b border-slate-200 flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
@@ -900,7 +919,7 @@ export const AiTeamSheet: React.FC<AiTeamSheetProps> = ({
             <div className="space-y-4">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h4 className="text-xs font-bold text-[#1C0E05]">
-                  Debt follow-up priority ({formatMoney(report.assistants.debt.totalOpenDebt, currency)} total open · {formatMoney(report.assistants.debt.totalOverdueDebt, currency)} overdue)
+                  Debt follow-up priority ({formatMoney(report.assistants.debt.totalOpenDebt, currency)} outstanding debts · {formatMoney(report.assistants.debt.creditGiven, currency)} credit given · {formatMoney(report.assistants.debt.totalOverdueDebt, currency)} overdue{report.assistants.debt.writtenOffDebts > 0 ? ` · ${formatMoney(report.assistants.debt.writtenOffDebts, currency)} written off` : ''})
                 </h4>
                 <span className="text-[11px] text-slate-500">
                   Draft messages are never sent automatically — review and copy to WhatsApp/SMS yourself.
@@ -1183,6 +1202,8 @@ export const AiTeamSheet: React.FC<AiTeamSheetProps> = ({
             </div>
           )}
         </div>
+        </>
+        )}
       </section>
     </div>
   );

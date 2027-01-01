@@ -71,7 +71,7 @@ export const TerminalLockScreen: React.FC<TerminalLockScreenProps> = ({
             </h1>
             <p className="text-xs text-emerald-100/90 mt-0.5 flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-[#F3D266] shrink-0" />
-              <span className="truncate">Terminal locked · Live cloud sync paused</span>
+              <span className="truncate">UG Online Produce Store · Terminal locked · Live cloud sync paused</span>
             </p>
           </div>
         </header>

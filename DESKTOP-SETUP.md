@@ -1,8 +1,8 @@
-# LedgerSheet lite desktop app (Windows 10/11, 64-bit)
+# UG Online Produce Store lite desktop app (Windows 10/11, 64-bit)
 
 ## Install
 1. Run `LedgerSheet-Setup.exe`. It is not code-signed, so Windows may warn you: More info > Run anyway.
-   If you installed an earlier LedgerSheet setup, open it online once so it uploads its changes, then uninstall it.
+   If you installed an earlier UG Online Produce Store setup, open it online once so it uploads its changes, then uninstall it.
 2. Connect to the internet and sign in. Set an Offline Unlock PIN.
 3. Signing out now locks the app. Unlock with your PIN or password, online or offline, and keep working.
 

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Download, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { exportRowsToCSV, formatMoney, nextUniqueCode } from '../lib/formatters';
+import { MARKETING_SOURCES } from '../lib/marketingEngine';
 import { CUSTOMER_SEGMENTS, CUSTOMER_STATUSES, LIMITS } from '../lib/validation';
 import type {
   CurrencyCode,
@@ -59,6 +60,10 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
   const [location, setLocation] = useState('');
   const [segment, setSegment] = useState<CustomerSegment>('SMB');
   const [status, setStatus] = useState<CustomerStatus>('Active');
+  const [marketingSource, setMarketingSource] = useState('');
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
+  const [marketingOptInDate, setMarketingOptInDate] = useState('');
+  const [marketingOptOutDate, setMarketingOptOutDate] = useState('');
   const [notes, setNotes] = useState('');
 
   const salesByCustomer = useMemo(() => {
@@ -86,6 +91,10 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
     setLocation('');
     setSegment('SMB');
     setStatus('Active');
+    setMarketingSource('');
+    setMarketingOptIn(false);
+    setMarketingOptInDate('');
+    setMarketingOptOutDate('');
     setNotes('');
   };
 
@@ -99,6 +108,10 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
     setLocation(row.location || '');
     setSegment(row.segment);
     setStatus(row.status);
+    setMarketingSource(row.marketingSource || '');
+    setMarketingOptIn(Boolean(row.marketingOptIn) && !row.marketingOptOutDate);
+    setMarketingOptInDate(row.marketingOptInDate || '');
+    setMarketingOptOutDate(row.marketingOptOutDate || '');
     setNotes(row.notes || '');
     setFormOpen(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -109,8 +122,23 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
     if (!name.trim()) return;
     setSaving(true);
     try {
+      const today = new Date().toISOString().slice(0, 10);
       await onSave(
-        { code, name, company, email, phone, location, segment, status, notes },
+        {
+          code,
+          name,
+          company,
+          email,
+          phone,
+          location,
+          segment,
+          status,
+          notes,
+          marketingSource: marketingSource.trim(),
+          marketingOptIn,
+          marketingOptInDate: marketingOptIn ? (marketingOptInDate || today) : marketingOptInDate,
+          marketingOptOutDate: marketingOptIn ? '' : marketingOptOutDate,
+        },
         editingId || undefined
       );
       resetForm(editingId ? customers : [{ code } as CustomerRecord, ...customers]);
@@ -153,6 +181,9 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
                   { key: 'phone', label: 'Phone' },
                   { key: 'location', label: 'Location' },
                   { key: 'segment', label: 'Segment' },
+                  { key: 'marketingSource', label: 'How Heard' },
+                  { key: 'marketingOptIn', label: 'Offers Opt-In' },
+                  { key: 'marketingOptOutDate', label: 'Opt-Out Date' },
                   { key: 'status', label: 'Status' },
                   { key: 'notes', label: 'Notes' },
                 ],
@@ -276,6 +307,46 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
                 />
               </FormField>
 
+              <FormField label="How did they hear about us?" className="sm:col-span-2 lg:col-span-2">
+                <AddableSelect
+                  value={marketingSource}
+                  onChange={setMarketingSource}
+                  options={['', ...MARKETING_SOURCES]}
+                  listKey="marketing_sources"
+                  addPlaceholder="New channel..."
+                  addTitle="Add referral channel"
+                  maxLength={80}
+                />
+              </FormField>
+
+              <FormField label="Promotional Offer Consent" className="sm:col-span-2 lg:col-span-2">
+                <div className="h-[42px] px-3 rounded-lg border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 text-xs">
+                  <label className="inline-flex items-center gap-2 text-[#1C0E05] font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={marketingOptIn}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setMarketingOptIn(checked);
+                        if (checked) {
+                          setMarketingOptInDate((d) => d || new Date().toISOString().slice(0, 10));
+                          setMarketingOptOutDate('');
+                        } else if (editingId) {
+                          setMarketingOptOutDate(new Date().toISOString().slice(0, 10));
+                        }
+                      }}
+                      className="rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
+                    />
+                    <span>Agreed to receive offers</span>
+                  </label>
+                  {marketingOptOutDate && (
+                    <span className="text-red-700 font-medium whitespace-nowrap">
+                      Opted out {marketingOptOutDate}
+                    </span>
+                  )}
+                </div>
+              </FormField>
+
               <FormField label="Notes (optional)" className="sm:col-span-2 lg:col-span-4">
                 <textarea
                   rows={1}
@@ -357,6 +428,7 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
                   <th className="py-2.5 px-4 font-medium">Email / Phone</th>
                   <th className="py-2.5 px-4 font-medium">Location</th>
                   <th className="py-2.5 px-4 font-medium">Segment</th>
+                  <th className="py-2.5 px-4 font-medium whitespace-nowrap">Channel / Offers</th>
                   <th className="py-2.5 px-4 font-medium text-right whitespace-nowrap">Linked Sales</th>
                   <th className="py-2.5 px-4 font-medium">Status</th>
                   <th className="py-2.5 px-4 font-medium text-right">Actions</th>
@@ -381,6 +453,16 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
                     </td>
                     <td className="py-2.5 px-4 text-xs text-[#2E170A] whitespace-nowrap">
                       {row.segment}
+                    </td>
+                    <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                      <div className="text-[#1C0E05]">{row.marketingSource || 'Not recorded'}</div>
+                      {row.marketingOptOutDate ? (
+                        <div className="text-[11px] text-red-700">Opted out</div>
+                      ) : row.marketingOptIn ? (
+                        <div className="text-[11px] text-emerald-700 font-medium">Offers OK</div>
+                      ) : (
+                        <div className="text-[11px] text-slate-500">No consent</div>
+                      )}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-[#1C0E05] whitespace-nowrap">
                       {formatMoney(getCustomerLifetime(row), currency)}

@@ -1011,8 +1011,8 @@ export async function generateAndDownloadExcelWorkbook(
   wsDash.mergeCells('A1:G1');
   const dTop = wsDash.getCell('A1');
   dTop.value = {
-    formula: `IF('Business Profile'!B5="","Executive Business Workbook",'Business Profile'!B5&"  ·  Executive Business Workbook")`,
-    result: `${businessName}  ·  Executive Business Workbook`,
+    formula: `IF('Business Profile'!B5="","UG Online Produce Store",'Business Profile'!B5&"  ·  UG Online Produce Store")`,
+    result: `${businessName}  ·  UG Online Produce Store`,
   };
   dTop.font = { name: 'Calibri', size: 18, bold: true, color: { argb: WHITE } };
   dTop.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } };
@@ -1200,12 +1200,23 @@ export async function generateAndDownloadExcelWorkbook(
   kpiTitle.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
   wsDash.getRow(13).height = 24;
 
-  const kpiDefs: { col: string; label: string; formula: string; numFmt: string; highlight?: boolean }[] = [
-    { col: 'C', label: 'Total Revenue', formula: `SUM('Sales'!J5:J${maxSaleRow})`, numFmt: curFmt },
-    { col: 'D', label: 'Collected Revenue', formula: `SUMIF('Sales'!L5:L${maxSaleRow},"Paid",'Sales'!J5:J${maxSaleRow})`, numFmt: curFmt },
-    { col: 'E', label: 'Total Expenses', formula: `SUM('Expenses'!F5:F${maxExpRow})`, numFmt: curFmt },
-    { col: 'F', label: 'Net Profit (Rev - COGS - Exp)', formula: `C15-SUM('Sales'!U5:U${maxSaleRow})-E15`, numFmt: curFmt, highlight: true },
-    { col: 'G', label: 'Profit Margin', formula: 'IF(C15>0,F15/C15,0)', numFmt: '0.0%' },
+  const eatToday = eastAfricaISODate();
+  const currentEatYear = eastAfricaYear();
+  const targetKpiYear =
+    selectedYear && /^\d{4}$/.test(selectedYear) ? selectedYear : currentEatYear;
+  const kpiReport = computeFinancialYearReport(data, targetKpiYear, {
+    openingCashBalance: profile?.openingCashBalance,
+    openingCashDate: profile?.openingCashDate,
+  });
+  const totalRecordedSalesExcel = data.sales.reduce((s, r) => s + (Number(r.total) || 0), 0);
+  const totalExpensesForExcel = data.expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+  const kpiDefs: { col: string; label: string; formula: string; result?: number; numFmt: string; highlight?: boolean }[] = [
+    { col: 'C', label: `Cash Revenue (FY ${kpiReport.year})`, formula: `'KPI Summary'!B6`, result: kpiReport.revenue, numFmt: curFmt },
+    { col: 'D', label: 'Full Recorded Sales', formula: `SUM('Sales'!J5:J${maxSaleRow})`, result: totalRecordedSalesExcel, numFmt: curFmt },
+    { col: 'E', label: 'Total Expenses', formula: `SUM('Expenses'!F5:F${maxExpRow})`, result: totalExpensesForExcel, numFmt: curFmt },
+    { col: 'F', label: `Net Profit (FY ${kpiReport.year})`, formula: `'KPI Summary'!B10`, result: kpiReport.netProfit, numFmt: curFmt, highlight: true },
+    { col: 'G', label: 'Profit Margin', formula: 'IF(C15>0,F15/C15,0)', result: kpiReport.revenue > 0 ? kpiReport.netProfit / kpiReport.revenue : 0, numFmt: '0.0%' },
   ];
 
   wsDash.getRow(14).height = 24;
@@ -1220,7 +1231,7 @@ export async function generateAndDownloadExcelWorkbook(
     lbl.border = { top: thinBorder.top, left: thinBorder.left, right: thinBorder.right };
 
     const val = wsDash.getCell(`${k.col}15`);
-    val.value = { formula: k.formula };
+    val.value = k.result !== undefined ? { formula: k.formula, result: k.result } : { formula: k.formula };
     val.numFmt = k.numFmt;
     val.font = { name: 'Calibri', size: 14, bold: true, color: { argb: k.highlight ? TEAL : NAVY } };
     val.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: k.highlight ? TEAL_LIGHT : WHITE } };
@@ -1260,7 +1271,7 @@ export async function generateAndDownloadExcelWorkbook(
 
   wsDash.getRow(19).height = 10;
 
-  const posOpsDefs: { col: string; label: string; formula: string; numFmt: string }[] = [
+  const posOpsDefs: { col: string; label: string; formula: string; result?: number; numFmt: string }[] = [
     { col: 'C', label: 'POS Fiscal Revenue', formula: `SUM('POS & EFRIS'!I5:I${maxPosRow})`, numFmt: curFmt },
     {
       col: 'D',
@@ -1268,9 +1279,9 @@ export async function generateAndDownloadExcelWorkbook(
       formula: `SUMIF('Accounts & Till'!E5:E${maxAcctRow},"In",'Accounts & Till'!F5:F${maxAcctRow})-SUMIF('Accounts & Till'!E5:E${maxAcctRow},"Out",'Accounts & Till'!F5:F${maxAcctRow})`,
       numFmt: curFmt,
     },
-    { col: 'E', label: 'Credit / Debtors Owed', formula: `SUMIFS('Credit & Debtors'!I5:I${maxCredRow},'Credit & Debtors'!I5:I${maxCredRow},">0")`, numFmt: curFmt },
-    { col: 'F', label: 'Active User Profiles', formula: `COUNTIF('Users'!E5:E${maxUsersRow},"Active")`, numFmt: '#,##0' },
-    { col: 'G', label: 'Active Admins', formula: `COUNTIFS('Users'!C5:C${maxUsersRow},"Admin",'Users'!E5:E${maxUsersRow},"Active")`, numFmt: '#,##0' },
+    { col: 'E', label: 'Outstanding Debts', formula: `'KPI Summary'!B18`, result: kpiReport.unpaidCustomerDebts, numFmt: curFmt },
+    { col: 'F', label: `Credit Given (FY ${kpiReport.year})`, formula: `'KPI Summary'!B17`, result: kpiReport.creditGiven, numFmt: curFmt },
+    { col: 'G', label: 'Active User Profiles', formula: `COUNTIF('Users'!E5:E${maxUsersRow},"Active")`, numFmt: '#,##0' },
   ];
 
   wsDash.getRow(20).height = 20;
@@ -1285,7 +1296,7 @@ export async function generateAndDownloadExcelWorkbook(
     lbl.border = { top: thinBorder.top, left: thinBorder.left, right: thinBorder.right };
 
     const val = wsDash.getCell(`${k.col}21`);
-    val.value = { formula: k.formula };
+    val.value = k.result !== undefined ? { formula: k.formula, result: k.result } : { formula: k.formula };
     val.numFmt = k.numFmt;
     val.font = { name: 'Calibri', size: 12, bold: true, color: { argb: TEAL } };
     val.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: WHITE } };
@@ -3463,14 +3474,6 @@ export async function generateAndDownloadExcelWorkbook(
   // =========================================================
   // SHEET: KPI Summary (Financial Year Close, EAT)
   // =========================================================
-  const eatToday = eastAfricaISODate();
-  const currentEatYear = eastAfricaYear();
-  const targetKpiYear =
-    selectedYear && /^\d{4}$/.test(selectedYear) ? selectedYear : currentEatYear;
-  const kpiReport = computeFinancialYearReport(data, targetKpiYear, {
-    openingCashBalance: profile?.openingCashBalance,
-    openingCashDate: profile?.openingCashDate,
-  });
   const wsKpi = wb.addWorksheet('KPI Summary', {
     views: [{ showGridLines: true }],
     properties: { tabColor: { argb: GREEN_MID } },
@@ -3558,17 +3561,20 @@ export async function generateAndDownloadExcelWorkbook(
   const npRowIdx = pnlStartPlaceholder + 4;
 
   const summaryMetrics: Array<{ label: string; value: number | { formula: string; result: number }; note: string; bold?: boolean }> = [
-    { label: 'Total Revenue (FY Only)', value: kpiReport.revenue, note: `${kpiReport.invoiceCount} invoices dated in FY ${kpiReport.year}` },
-    { label: 'Cost of Goods Sold (COGS)', value: kpiReport.cogs, note: 'Cost of items sold in this financial year' },
-    { label: 'Gross Profit', value: { formula: `B${revRowIdx}-B${cogsRowIdx}`, result: kpiReport.grossProfit }, note: 'Revenue − Cost of Goods Sold', bold: true },
+    { label: 'Cash Revenue (FY Received)', value: kpiReport.revenue, note: `Sale-date paid ${kpiReport.saleDatePayments.toLocaleString()} + debt repayments ${kpiReport.creditRepaymentsInYear.toLocaleString()} − refunds ${kpiReport.refundsOut.toLocaleString()} (FY ${kpiReport.year})` },
+    { label: 'Cost of Goods Sold (Proportional COGS)', value: kpiReport.cogs, note: 'Recognized in the exact same proportion as money received' },
+    { label: 'Gross Profit', value: { formula: `B${revRowIdx}-B${cogsRowIdx}`, result: kpiReport.grossProfit }, note: 'Cash Revenue − Proportional COGS', bold: true },
     { label: 'Total Expenses', value: kpiReport.expenses, note: 'Operating expenses dated in this financial year' },
     { label: 'Net Profit', value: { formula: `B${gpRowIdx}-B${expRowIdx}`, result: kpiReport.netProfit }, note: 'Gross Profit − Total Expenses', bold: true },
     { label: `Opening Stock Value (1 Jan ${kpiReport.year})`, value: kpiReport.openingStockValue, note: `${kpiReport.openingStockUnits} units carried forward from 31 Dec ${kpiReport.yearNumber - 1} (not revenue/purchases/profit)` },
     { label: `Closing Stock Value (${kpiReport.periodEnd})`, value: kpiReport.closingStockValue, note: `${kpiReport.closingStockUnits} units at cost — carries forward to 1 Jan ${kpiReport.yearNumber + 1}` },
     { label: `Opening Cash at Hand (1 Jan ${kpiReport.year})`, value: kpiReport.openingCashAtHand, note: `Carried forward from 31 Dec ${kpiReport.yearNumber - 1} (not new revenue)` },
     { label: `Closing Cash at Hand (${kpiReport.periodEnd})`, value: kpiReport.closingCashAtHand, note: `Carries forward to 1 Jan ${kpiReport.yearNumber + 1}` },
-    { label: 'Prior-Year Debt Collected', value: kpiReport.priorYearDebtCollected, note: 'Adds to cash at hand only; excluded from FY revenue and profit' },
-    { label: 'Unpaid Customer Debts', value: kpiReport.unpaidCustomerDebts, note: `${kpiReport.unpaidCustomerDebtItems.length} open/unpaid balances visible across years` },
+    { label: 'Prior-Year Debt Collected (In Revenue)', value: kpiReport.priorYearDebtCollected, note: `Included in FY ${kpiReport.year} cash revenue & proportional COGS` },
+    { label: 'Full Sales Value (Recorded)', value: kpiReport.fullSalesValue, note: `${kpiReport.invoiceCount} non-voided sales dated in FY ${kpiReport.year}` },
+    { label: 'Credit Given (FY Unpaid at Sale)', value: kpiReport.creditGiven, note: 'Unpaid portion of sales at time of sale (separate from outstanding debts)' },
+    { label: 'Outstanding Customer Debts', value: kpiReport.unpaidCustomerDebts, note: `${kpiReport.unpaidCustomerDebtItems.length} collectible unpaid balances (excludes written-off debts)` },
+    { label: 'Written-Off Debts', value: kpiReport.writtenOffDebts, note: 'Excluded from revenue and outstanding debts' },
     { label: 'Unpaid Supplier Balances', value: kpiReport.supplierBalances, note: `${kpiReport.supplierBalanceItems.length} open ordered supplier balances visible across years` },
   ];
 

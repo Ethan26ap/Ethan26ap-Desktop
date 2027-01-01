@@ -1,6 +1,6 @@
 Unicode true
 !include "MUI2.nsh"
-Name "LedgerSheet"
+Name "UG Online Produce Store"
 OutFile "..\release\LedgerSheet-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\LedgerSheet"
 RequestExecutionLevel user
@@ -20,13 +20,17 @@ Section
   File "..\release\LedgerSheet.exe"
   File "..\release\icon.ico"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$DESKTOP\LedgerSheet.lnk" "$INSTDIR\LedgerSheet.exe" "" "$INSTDIR\icon.ico"
-  CreateShortcut "$SMPROGRAMS\LedgerSheet.lnk" "$INSTDIR\LedgerSheet.exe" "" "$INSTDIR\icon.ico"
-  WriteRegStr HKCU "${UNKEY}" "DisplayName" "LedgerSheet"
+  Delete "$DESKTOP\LedgerSheet.lnk"
+  Delete "$SMPROGRAMS\LedgerSheet.lnk"
+  CreateShortcut "$DESKTOP\UG Online Produce Store.lnk" "$INSTDIR\LedgerSheet.exe" "" "$INSTDIR\icon.ico"
+  CreateShortcut "$SMPROGRAMS\UG Online Produce Store.lnk" "$INSTDIR\LedgerSheet.exe" "" "$INSTDIR\icon.ico"
+  WriteRegStr HKCU "${UNKEY}" "DisplayName" "UG Online Produce Store"
   WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "1.0"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
 Section "Uninstall"
+  Delete "$DESKTOP\UG Online Produce Store.lnk"
+  Delete "$SMPROGRAMS\UG Online Produce Store.lnk"
   Delete "$DESKTOP\LedgerSheet.lnk"
   Delete "$SMPROGRAMS\LedgerSheet.lnk"
   ; Saved business data stays in AppData\Local\LedgerSheet.

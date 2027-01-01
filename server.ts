@@ -149,6 +149,28 @@ async function createApp() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
+  // Allow desktop (http://localhost:47615) and Android (https://localhost) apps to call
+  // the hosted server-side Gemini proxy routes without exposing the API key in client bundles.
+  const ALLOWED_AI_ORIGINS = new Set([
+    'http://localhost:47615',
+    'https://localhost',
+    'http://127.0.0.1:47615',
+  ]);
+  app.use(['/api/ai-team-explain', '/api/marketing-agent'], (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && ALLOWED_AI_ORIGINS.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, assistant: 'Ethan' });
   });
@@ -724,6 +746,225 @@ ${dataGaps.length > 0 ? dataGaps.map((g) => `  • ${g}`).join('\n') : '  • No
     }
   });
 
+  // Owner-only Gemini endpoint for the Marketing Agent (accessible from online web, desktop, and Android).
+  // Drafts bilingual English & Luganda weekly content strictly from in-stock products at current prices.
+  // Never posts, messages customers, changes records, or spends money.
+  app.post('/api/marketing-agent', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      if (req.user?.email_verified === false) {
+        res.status(403).json({ error: 'Verified owner account required to use Marketing Agent.' });
+        return;
+      }
+      const configuredOwnerEmail = (process.env.OWNER_EMAIL || '').trim().toLowerCase();
+      if (configuredOwnerEmail && (req.user?.email || '').trim().toLowerCase() !== configuredOwnerEmail) {
+        res.status(403).json({ error: 'Only the store owner can use the Marketing Agent.' });
+        return;
+      }
+
+      const ai = getAiClient();
+      if (!ai) {
+        res.status(503).json({
+          error: 'Gemini marketing generation is not configured yet. Please check Settings > Secrets.',
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const cleanStr = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+      const storeName = cleanStr(body.storeName, 120) || 'Ethan Grain & Produce Store';
+      const location = cleanStr(body.location, 160) || 'Lumino Market Zone, Busia, Uganda';
+      const currency = cleanStr(body.currency, 8) || 'UGX';
+      const budgetUgx = Number.isFinite(Number(body.budgetUgx)) ? Math.max(0, Math.round(Number(body.budgetUgx))) : 0;
+      const discountPct = Number.isFinite(Number(body.discountPct))
+        ? Math.max(0, Math.min(90, Number(body.discountPct)))
+        : 0;
+
+      const audiences = Array.isArray(body.audiences)
+        ? body.audiences
+            .filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+            .slice(0, 8)
+            .map((a) => a.trim().slice(0, 40))
+        : ['Retailers', 'Schools', 'Restaurants', 'Caterers', 'Households'];
+
+      interface IncomingProduct {
+        name: string;
+        unit: string;
+        qtyInStock: number;
+        sellingPrice: number;
+        costPlusExpenses: number | null;
+      }
+      const rawProducts = Array.isArray(body.products) ? body.products.slice(0, 20) : [];
+      const products: IncomingProduct[] = rawProducts
+        .map((p) => {
+          const obj = (p && typeof p === 'object' ? p : {}) as Record<string, unknown>;
+          return {
+            name: cleanStr(obj.name, 100),
+            unit: cleanStr(obj.unit, 30) || 'unit',
+            qtyInStock: Number.isFinite(Number(obj.qtyInStock)) ? Number(obj.qtyInStock) : 0,
+            sellingPrice: Number.isFinite(Number(obj.sellingPrice)) ? Number(obj.sellingPrice) : 0,
+            costPlusExpenses:
+              obj.costPlusExpenses !== null && obj.costPlusExpenses !== undefined && Number.isFinite(Number(obj.costPlusExpenses))
+                ? Number(obj.costPlusExpenses)
+                : null,
+          };
+        })
+        .filter((p) => p.name.length > 0 && p.qtyInStock > 0 && p.sellingPrice > 0);
+
+      if (products.length === 0) {
+        res.status(400).json({
+          error: 'At least one in-stock product with a positive selling price is required to generate marketing drafts.',
+        });
+        return;
+      }
+
+      const productLines = products.map((p) => {
+        const floorText = p.costPlusExpenses !== null
+          ? `cost+expenses floor=${currency} ${Math.round(p.costPlusExpenses).toLocaleString('en-US')}`
+          : 'cost missing (do not claim profitability)';
+        return `- ${p.name} | Unit: ${p.unit} | In stock: ${p.qtyInStock} | Selling price: ${currency} ${Math.round(p.sellingPrice).toLocaleString('en-US')} | ${floorText}`;
+      });
+
+      const systemInstruction = `You are the Marketing Agent for "${storeName}" located at "${location}".
+Your task is to generate a practical 7-day weekly marketing content calendar (Monday through Sunday) and local paid-ad budget suggestions.
+
+STRICT RULES:
+1. Promote ONLY products from the in-stock list below, using their EXACT current selling prices. Never invent products, stock quantities, phone numbers, WhatsApp numbers, or bank details.
+2. Cover ALL 6 platforms across the week: "WhatsApp Status", "Facebook", "Instagram", "TikTok", "X", "Google Business Profile".
+3. Include a mix of contentType values: "post", "video_script", "poster", "offer".
+4. Write EVERY calendar entry in BOTH natural English ("englishText") AND natural, respectful Ugandan Luganda ("lugandaText").
+5. Focus specifically on buyers near ${location}: ${audiences.join(', ')}.
+6. If discountPct > 0, apply it only on "offer" items, and explicitly include a clear warning in "summaryNote" if an offer falls below any product's cost+expenses floor.
+7. Include an opt-out reminder ("Reply STOP to opt out") on WhatsApp/offer copy.
+8. Never claim to have posted anything, messaged any customer, or spent any money.
+9. Paid ad suggestions must target around ${location} and sum cleanly to the provided budget (${currency} ${budgetUgx.toLocaleString('en-US')}). If budget is 0, provide organic-only guidance with budgetUgx = 0.
+10. Return ONLY valid JSON matching the requested schema.`;
+
+      const inputPrompt = `Generate a Mon–Sun weekly content calendar and paid ad plan for:
+- Store: ${storeName}
+- Location: ${location}
+- Target audiences: ${audiences.join(', ')}
+- Offer discount to test on "offer" entries: ${discountPct}%
+- Paid ad budget: ${currency} ${budgetUgx.toLocaleString('en-US')}
+- Currency: ${currency}
+
+In-stock products available to promote:
+${productLines.join('\n')}`;
+
+      const responseSchema = {
+        type: 'object',
+        properties: {
+          summaryNote: { type: 'string' },
+          calendar: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                day: { type: 'string' },
+                platform: {
+                  type: 'string',
+                  enum: ['WhatsApp Status', 'Facebook', 'Instagram', 'TikTok', 'X', 'Google Business Profile'],
+                },
+                contentType: { type: 'string', enum: ['post', 'video_script', 'poster', 'offer'] },
+                audience: { type: 'string' },
+                productName: { type: 'string' },
+                title: { type: 'string' },
+                englishText: { type: 'string' },
+                lugandaText: { type: 'string' },
+                visualBrief: { type: 'string' },
+                callToAction: { type: 'string' },
+              },
+              required: [
+                'day',
+                'platform',
+                'contentType',
+                'audience',
+                'productName',
+                'title',
+                'englishText',
+                'lugandaText',
+                'visualBrief',
+                'callToAction',
+              ],
+            },
+          },
+          paidAds: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                platform: { type: 'string' },
+                objective: { type: 'string' },
+                targeting: { type: 'string' },
+                budgetUgx: { type: 'number' },
+                sharePct: { type: 'number' },
+                duration: { type: 'string' },
+                creativeIdea: { type: 'string' },
+              },
+              required: ['platform', 'objective', 'targeting', 'budgetUgx', 'sharePct', 'duration', 'creativeIdea'],
+            },
+          },
+        },
+        required: ['summaryNote', 'calendar', 'paidAds'],
+      };
+
+      let interaction: { output_text?: string } | null = null;
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          interaction = await ai.interactions.create({
+            model: 'gemini-helium',
+            input: inputPrompt,
+            system_instruction: systemInstruction,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: responseSchema,
+            },
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+          });
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (attempt === 0 && isRetryableError(err)) {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (lastErr || !interaction) {
+        const formatted = formatGeminiError(lastErr);
+        console.error('[Marketing Agent Error]', lastErr);
+        res.status(formatted.status).json({ error: formatted.message });
+        return;
+      }
+
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'Did not receive a marketing plan from Gemini. Please try again.' });
+        return;
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        res.status(502).json({ error: 'Gemini returned an unreadable format. Please try again.' });
+        return;
+      }
+
+      res.json({ plan: parsed });
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      console.error('[Marketing /api/marketing-agent Error]', err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
   // Server-side WhatsApp Business Cloud API proxy for automatic month-end salary notices
   app.post('/api/whatsapp/send-salary', requireAuth, async (req: AuthRequest, res) => {
     const token = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
@@ -825,7 +1066,7 @@ ${dataGaps.length > 0 ? dataGaps.map((g) => `  • ${g}`).join('\n') : '  • No
   }
 
   app.listen(port, '0.0.0.0', () => {
-    console.log(`LedgerSheet server running at http://localhost:${port}`);
+    console.log(`UG Online Produce Store server running at http://localhost:${port}`);
   });
 }
 

@@ -17,7 +17,7 @@ function loadSettings() {
   if (!fs.existsSync(envPath)) {
     fs.mkdirSync(settingsDir(), { recursive: true });
     fs.writeFileSync(envPath, [
-      '# Optional. Remove the # and add your own keys, then restart LedgerSheet.',
+      '# Optional. Remove the # and add your own keys, then restart UG Online Produce Store.',
       '# GEMINI_API_KEY=',
       '# GOOGLE_MAPS_API_KEY=',
       '# GitHub repository to take updates from, as owner/name (only if this installer was not built by GitHub).',
@@ -87,12 +87,12 @@ if (!app.requestSingleInstanceLock()) {
       loadSettings();
       await startServer();
     } catch (err) {
-      dialog.showErrorBox('LedgerSheet could not start', String(err.message || err));
+      dialog.showErrorBox('UG Online Produce Store could not start', String(err.message || err));
       app.quit();
       return;
     }
     Menu.setApplicationMenu(Menu.buildFromTemplate([
-      { label: 'LedgerSheet', submenu: [
+      { label: 'UG Online Produce Store', submenu: [
         { label: 'Check for updates', click: checkForUpdates },
         { label: 'Open settings folder', click: () => shell.openPath(settingsDir()) },
         { type: 'separator' }, { role: 'quit' },

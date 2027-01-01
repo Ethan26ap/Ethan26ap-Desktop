@@ -1,4 +1,4 @@
-// LedgerSheet desktop launcher: serves the app on this computer and shows it in its own window.
+// UG Online Produce Store desktop launcher: serves the app on this computer and shows it in its own window.
 package main
 
 import (
@@ -116,7 +116,7 @@ func get(url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "LedgerSheet")
+	req.Header.Set("User-Agent", "UG Online Produce Store")
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -331,7 +331,7 @@ func main() {
 	if restartRequested.Load() {
 		exe, err := os.Executable()
 		if err != nil || exec.Command(exe).Start() != nil {
-			showError("The update was saved, but LedgerSheet could not restart automatically. Please open LedgerSheet again.")
+			showError("The update was saved, but UG Online Produce Store could not restart automatically. Please open UG Online Produce Store again.")
 		}
 	}
 }

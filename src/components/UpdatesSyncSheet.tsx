@@ -252,19 +252,27 @@ export const UpdatesSyncSheet: React.FC<UpdatesSyncSheetProps> = ({ syncMeta, on
   };
 
   const handleSyncNow = async () => {
+    setSyncError(null);
+    setSyncSuccessMessage(null);
     if (!navigator.onLine) {
-      setSyncError('Device is offline. Connect to the internet to sync with Firestore.');
+      setSyncSuccessMessage('Saved locally on this device. Changes will finish uploading once you reconnect.');
+      window.setTimeout(() => setSyncSuccessMessage(null), 4000);
       return;
     }
     setSyncing(true);
-    setSyncError(null);
-    setSyncSuccessMessage(null);
     try {
-      await waitForPendingWrites(db);
-      if (onRefreshData) {
-        await onRefreshData();
+      const outcome = await Promise.race<'confirmed' | 'background'>([
+        waitForPendingWrites(db).then(() => 'confirmed' as const),
+        new Promise<'background'>((resolve) => window.setTimeout(() => resolve('background'), 1200)),
+      ]);
+      if (outcome === 'confirmed') {
+        if (onRefreshData) {
+          void onRefreshData();
+        }
+        setSyncSuccessMessage('Sync complete: all changes confirmed by Firestore server.');
+      } else {
+        setSyncSuccessMessage('All changes are saved locally and finishing upload in the background.');
       }
-      setSyncSuccessMessage('Sync successful: all changes confirmed by Firestore server.');
       window.setTimeout(() => setSyncSuccessMessage(null), 4000);
     } catch (err) {
       setSyncError(err instanceof Error ? err.message : 'Sync failed. Could not confirm with Firestore.');

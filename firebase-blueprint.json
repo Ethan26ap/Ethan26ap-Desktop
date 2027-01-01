@@ -124,6 +124,10 @@
         "segment": { "type": "string", "enum": ["Enterprise", "SMB", "Retail", "Partner"] },
         "status": { "type": "string", "enum": ["Active", "Lead", "Inactive"] },
         "notes": { "type": "string", "maxLength": 300 },
+        "marketingSource": { "type": "string", "maxLength": 80 },
+        "marketingOptIn": { "type": "boolean" },
+        "marketingOptInDate": { "type": "string", "maxLength": 20 },
+        "marketingOptOutDate": { "type": "string", "maxLength": 20 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

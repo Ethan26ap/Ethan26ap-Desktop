@@ -98,16 +98,16 @@ async function resolveProfileExists(
   hasExistingProfile: boolean,
   forceServerCheck = false
 ): Promise<boolean> {
+  if (hasExistingProfile) return true;
   if (forceServerCheck && isBrowserOnline()) {
     try {
-      const wsSnap = await getDocFromServer(doc(db, 'workspaces', ownerId));
-      return wsSnap.exists();
+      const wsSnap = await getDocOfflineSafe(doc(db, 'workspaces', ownerId), true);
+      if (wsSnap) return wsSnap.exists();
     } catch {
-      // Fall back to cache-safe read if server check is unreachable
+      return false;
     }
   }
-  if (hasExistingProfile && !forceServerCheck) return true;
-  const wsSnap = await getDocOfflineSafe(doc(db, 'workspaces', ownerId));
+  const wsSnap = await getDocOfflineSafe(doc(db, 'workspaces', ownerId), true);
   return Boolean(wsSnap?.exists());
 }
 

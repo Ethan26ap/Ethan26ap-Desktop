@@ -200,7 +200,7 @@ export function syncTerminalRoster(
     ownerId,
     ownerEmail: normalizeEmail(ownerEmail),
     ownerDisplayName: (ownerDisplayName || 'Workspace Owner').trim(),
-    businessName: (businessName || 'LedgerSheet').trim(),
+    businessName: (businessName || 'UG Online Produce Store').trim(),
     syncedAt: new Date().toISOString(),
     operators,
   };

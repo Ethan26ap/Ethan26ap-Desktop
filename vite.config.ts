@@ -19,10 +19,10 @@ export default defineConfig(() => {
         includeManifestIcons: false,
         manifest: {
           id: '/',
-          name: 'LedgerSheet — Business Workbook & POS',
-          short_name: 'LedgerSheet',
+          name: 'UG Online Produce Store',
+          short_name: 'UG Online Produce Store',
           description:
-            'Business workbook, Ugandan POS with EFRIS and mobile money, stock control, credit ledger, and role-based access.',
+            'UG Online Produce Store — business workbook, Ugandan POS with EFRIS and mobile money, stock control, credit ledger, and role-based access.',
           theme_color: '#184C35',
           background_color: '#FAFBF9',
           display: 'standalone',

@@ -36,6 +36,6 @@ jobs:
           sudo apt-get install -y aapt apksigner zipalign android-sdk-platform-23 dalvik-exchange
           echo "$ANDROID_KEYSTORE" | base64 -d > "$RUNNER_TEMP/android.keystore"
           KEYSTORE="$RUNNER_TEMP/android.keystore" sh android/build.sh
-      - run: gh release create "v${{ github.run_number }}" release/LedgerSheet-Setup.exe release/LedgerSheet.apk release/web.zip --title "LedgerSheet ${{ github.run_number }}" --notes "Automatic build" --latest
+      - run: gh release create "v${{ github.run_number }}" release/LedgerSheet-Setup.exe release/LedgerSheet.apk release/web.zip --title "UG Online Produce Store ${{ github.run_number }}" --notes "Automatic build" --latest
         env:
           GH_TOKEN: ${{ github.token }}

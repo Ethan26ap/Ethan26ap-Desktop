@@ -542,7 +542,7 @@ function WorkbookApp() {
     if (!hasContent) return;
     const timer = window.setTimeout(() => {
       void saveOfflineWorkbookSnapshot(workspaceOwnerId, workbook);
-    }, 1500);
+    }, 100);
     return () => window.clearTimeout(timer);
   }, [authReady, user, membershipResolved, dataLoading, workspaceOwnerId, workbook]);
 
@@ -791,10 +791,6 @@ function WorkbookApp() {
       !user ||
       !user.emailVerified ||
       dataLoading ||
-      !isBrowserOnline() ||
-      !syncMeta.lastSyncedAt ||
-      syncMeta.fromCache ||
-      syncMeta.hasPendingWrites ||
       automationRunning
     ) {
       return;
@@ -807,62 +803,49 @@ function WorkbookApp() {
       return;
     }
 
-    const timer = window.setTimeout(() => {
-      if (
-        autoSalaryRunningRef.current ||
-        chronoRefRunningRef.current ||
-        lastAutoSalarySigRef.current === autoSalarySig
-      ) {
-        return;
-      }
-      autoSalaryRunningRef.current = true;
-      lastAutoSalarySigRef.current = autoSalarySig;
-      const newlyPaidIds = automationPlan.cashierSalaryUpdates
-        .filter((u) => u.status === 'Paid' && u.amount > 0)
-        .map((u) => u.id);
-      void runLedgerAutomation(
-        workspaceOwnerId,
-        Boolean(workbook.profile),
-        workbook,
-        automationPlan,
-        new Set<AutomationTaskKind>(['cashier_salary'])
-      )
-        .then(({ appliedCount, summary, skippedPaths }) => {
-          if (skippedPaths && skippedPaths.length > 0) {
-            console.warn('[auto-salary] Skipped legacy entries:', skippedPaths);
+    autoSalaryRunningRef.current = true;
+    lastAutoSalarySigRef.current = autoSalarySig;
+    const newlyPaidIds = automationPlan.cashierSalaryUpdates
+      .filter((u) => u.status === 'Paid' && u.amount > 0)
+      .map((u) => u.id);
+    void runLedgerAutomation(
+      workspaceOwnerId,
+      Boolean(workbook.profile),
+      workbook,
+      automationPlan,
+      new Set<AutomationTaskKind>(['cashier_salary'])
+    )
+      .then(({ appliedCount, summary, skippedPaths }) => {
+        if (skippedPaths && skippedPaths.length > 0) {
+          console.warn('[auto-salary] Skipped legacy entries:', skippedPaths);
+        }
+        if (appliedCount > 0 && newlyPaidIds.length > 0) {
+          for (const id of newlyPaidIds) {
+            justEffectedSalaryIdsRef.current.add(id);
           }
-          if (appliedCount > 0 && newlyPaidIds.length > 0) {
-            for (const id of newlyPaidIds) {
-              justEffectedSalaryIdsRef.current.add(id);
-            }
-          }
-          if (appliedCount > 0 && summary.length > 0) {
-            setExportedFile(summary.join(' · '));
-            window.setTimeout(() => setExportedFile(null), 5000);
-          }
-        })
-        .catch((err) => {
-          setBannerError(
-            err instanceof Error ? err.message : 'Could not sync automatic cashier salary expense.'
-          );
-        })
-        .finally(() => {
-          autoSalaryRunningRef.current = false;
-        });
-    }, 450);
-
-    return () => window.clearTimeout(timer);
+        }
+        if (appliedCount > 0 && summary.length > 0) {
+          setExportedFile(summary.join(' · '));
+          window.setTimeout(() => setExportedFile(null), 5000);
+        }
+      })
+      .catch((err) => {
+        setBannerError(
+          err instanceof Error ? err.message : 'Could not sync automatic cashier salary expense.'
+        );
+      })
+      .finally(() => {
+        autoSalaryRunningRef.current = false;
+      });
   }, [
     authReady,
     user,
     dataLoading,
-    syncMeta.lastSyncedAt,
-    syncMeta.fromCache,
-    syncMeta.hasPendingWrites,
     automationRunning,
     autoSalarySig,
     automationPlan,
     workbook,
+    workspaceOwnerId,
   ]);
 
   const chronoRefRunningRef = useRef(false);
@@ -892,10 +875,6 @@ function WorkbookApp() {
       !user ||
       !user.emailVerified ||
       dataLoading ||
-      !isBrowserOnline() ||
-      !syncMeta.lastSyncedAt ||
-      syncMeta.fromCache ||
-      syncMeta.hasPendingWrites ||
       automationRunning ||
       Boolean(autoSalarySig && lastAutoSalarySigRef.current !== autoSalarySig)
     ) {
@@ -909,57 +888,44 @@ function WorkbookApp() {
       return;
     }
 
-    const timer = window.setTimeout(() => {
-      if (
-        chronoRefRunningRef.current ||
-        autoSalaryRunningRef.current ||
-        lastChronoRefSigRef.current === chronoRefSig
-      ) {
-        return;
-      }
-      chronoRefRunningRef.current = true;
-      lastChronoRefSigRef.current = chronoRefSig;
-      void runLedgerAutomation(
-        workspaceOwnerId,
-        Boolean(workbook.profile),
-        workbook,
-        automationPlan,
-        new Set<AutomationTaskKind>(['chronological_refs'])
-      )
-        .then(({ appliedCount, summary, skippedPaths }) => {
-          if (skippedPaths && skippedPaths.length > 0) {
-            console.warn('[chrono-refs] Skipped legacy entries:', skippedPaths);
-          }
-          if (appliedCount > 0 && summary.length > 0) {
-            setExportedFile(summary.join(' · '));
-            window.setTimeout(() => setExportedFile(null), 5000);
-          }
-        })
-        .catch((err) => {
-          setBannerError(
-            err instanceof Error
-              ? err.message
-              : 'Could not rearrange reference numbers chronologically.'
-          );
-        })
-        .finally(() => {
-          chronoRefRunningRef.current = false;
-        });
-    }, 650);
-
-    return () => window.clearTimeout(timer);
+    chronoRefRunningRef.current = true;
+    lastChronoRefSigRef.current = chronoRefSig;
+    void runLedgerAutomation(
+      workspaceOwnerId,
+      Boolean(workbook.profile),
+      workbook,
+      automationPlan,
+      new Set<AutomationTaskKind>(['chronological_refs'])
+    )
+      .then(({ appliedCount, summary, skippedPaths }) => {
+        if (skippedPaths && skippedPaths.length > 0) {
+          console.warn('[chrono-refs] Skipped legacy entries:', skippedPaths);
+        }
+        if (appliedCount > 0 && summary.length > 0) {
+          setExportedFile(summary.join(' · '));
+          window.setTimeout(() => setExportedFile(null), 5000);
+        }
+      })
+      .catch((err) => {
+        setBannerError(
+          err instanceof Error
+            ? err.message
+            : 'Could not rearrange reference numbers chronologically.'
+        );
+      })
+      .finally(() => {
+        chronoRefRunningRef.current = false;
+      });
   }, [
     authReady,
     user,
     dataLoading,
-    syncMeta.lastSyncedAt,
-    syncMeta.fromCache,
-    syncMeta.hasPendingWrites,
     automationRunning,
     autoSalarySig,
     chronoRefSig,
     automationPlan,
     workbook,
+    workspaceOwnerId,
   ]);
 
   useEffect(() => {
@@ -2897,10 +2863,48 @@ function WorkbookApp() {
                   data={workbook}
                   isOwner={!linkedWorkspace && activeOperator.role === 'Owner'}
                   onNavigate={setActiveSheet}
+                  onSaveCustomer={async (customer, patch) => {
+                    const input = {
+                      code: customer.code,
+                      name: customer.name,
+                      company: customer.company,
+                      email: customer.email,
+                      phone: customer.phone,
+                      location: customer.location,
+                      segment: customer.segment,
+                      status: customer.status,
+                      notes: customer.notes,
+                      marketingSource: patch.marketingSource ?? customer.marketingSource,
+                      marketingOptIn: patch.marketingOptIn ?? customer.marketingOptIn,
+                      marketingOptInDate: patch.marketingOptInDate ?? customer.marketingOptInDate,
+                      marketingOptOutDate: patch.marketingOptOutDate ?? customer.marketingOptOutDate,
+                    };
+                    const synced = await updateCustomerAndSyncLinks(
+                      workspaceOwnerId,
+                      customer.id,
+                      input,
+                      customer,
+                      workbook.sales,
+                      workbook.customerCredits || [],
+                      workbook.posReceipts || []
+                    );
+                    setWorkbook((prev) => ({
+                      ...prev,
+                      customers: prev.customers.map((r) =>
+                        r.id === customer.id ? synced.record : r
+                      ),
+                      sales: synced.sales,
+                      customerCredits: synced.customerCredits,
+                      posReceipts: synced.posReceipts,
+                    }));
+                  }}
                 />
               )}
               {activeSheet === 'updates' && (
-                <UpdatesSyncSheet syncMeta={syncMeta} />
+                <UpdatesSyncSheet
+                  syncMeta={syncMeta}
+                  onRefreshData={workspaceOwnerId ? () => fetchAll(workspaceOwnerId) : undefined}
+                />
               )}
               </ScrollFlyIn>
             </>

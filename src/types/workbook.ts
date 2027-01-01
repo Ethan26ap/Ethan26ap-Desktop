@@ -164,6 +164,10 @@ export interface CustomerRecord {
   segment: CustomerSegment;
   status: CustomerStatus;
   notes: string;
+  marketingSource?: string;
+  marketingOptIn?: boolean;
+  marketingOptInDate?: string;
+  marketingOptOutDate?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }

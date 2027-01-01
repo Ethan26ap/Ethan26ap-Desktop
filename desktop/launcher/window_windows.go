@@ -20,12 +20,12 @@ func wide(s string) uintptr {
 }
 
 func showError(message string) {
-	user32.NewProc("MessageBoxW").Call(0, wide(message), wide("LedgerSheet"), 0x10)
+	user32.NewProc("MessageBoxW").Call(0, wide(message), wide("UG Online Produce Store"), 0x10)
 }
 
-// focusWindow brings an already running LedgerSheet to the front.
+// focusWindow brings an already running UG Online Produce Store to the front.
 func focusWindow() {
-	if hwnd, _, _ := user32.NewProc("FindWindowW").Call(wide("webview"), wide("LedgerSheet")); hwnd != 0 {
+	if hwnd, _, _ := user32.NewProc("FindWindowW").Call(wide("webview"), wide("UG Online Produce Store")); hwnd != 0 {
 		user32.NewProc("ShowWindow").Call(hwnd, 9) // restore
 		user32.NewProc("SetForegroundWindow").Call(hwnd)
 	}
@@ -72,11 +72,11 @@ func runWindow(profile string) {
 		DataPath:  profile,
 		AutoFocus: true,
 		WindowOptions: webview2.WindowOptions{
-			Title: "LedgerSheet", Width: 1280, Height: 800, Center: true, IconId: 2,
+			Title: "UG Online Produce Store", Width: 1280, Height: 800, Center: true, IconId: 2,
 		},
 	})
 	if w == nil {
-		showError("LedgerSheet needs the Microsoft Edge WebView2 Runtime. Install it from developer.microsoft.com/microsoft-edge/webview2 and try again.")
+		showError("UG Online Produce Store needs the Microsoft Edge WebView2 Runtime. Install it from developer.microsoft.com/microsoft-edge/webview2 and try again.")
 		return
 	}
 	defer w.Destroy()

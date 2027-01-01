@@ -49,6 +49,6 @@
     "typescript": "^7.0.2",
     "vite-plugin-pwa": "^2.0.0"
   },
-  "description": "LedgerSheet business workbook and POS",
-  "author": "LedgerSheet"
+  "description": "UG Online Produce Store business workbook and POS",
+  "author": "UG Online Produce Store"
 }

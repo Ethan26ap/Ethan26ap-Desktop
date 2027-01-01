@@ -1,9 +1,12 @@
 import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { db, isBrowserOnline } from '../firebase';
 import {
-  buildCostLookup,
+  buildCashMonthlyMap,
+  buildCashRevenueLedger,
+  computeCashPeriodMetrics,
+} from './cashRevenue';
+import {
   buildItemStockSalesSummary,
-  calculateSaleCOGS,
   computePurchasedQtyMap,
 } from './formatters';
 import type {
@@ -85,9 +88,12 @@ export interface FinancialYearReport {
   isPastYear: boolean;
   isYtd: boolean;
   timezone: typeof EAST_AFRICA_TZ;
-  // Year-only P&L (resets to 0 on 1 January)
+  // Year-only cash-basis P&L (money received in this year + proportional COGS)
   invoiceCount: number;
   revenue: number;
+  fullSalesValue: number;
+  saleDatePayments: number;
+  refundsOut: number;
   paidRevenue: number;
   cogs: number;
   grossProfit: number;
@@ -105,11 +111,13 @@ export interface FinancialYearReport {
   closingStockItems: YearCloseStockItem[];
   openingCashAtHand: number;
   closingCashAtHand: number;
-  // Prior-year debt collections add cash, never new revenue
+  // Debt repayments received in this year (NOW INCLUDED in this year's revenue & proportional COGS)
   creditRepaymentsInYear: number;
   priorYearDebtCollected: number;
   capitalInYear: number;
-  // Visible unpaid balances carried across years
+  // Credit given in this year vs collectible unpaid debts carried across years
+  creditGiven: number;
+  writtenOffDebts: number;
   unpaidCustomerDebts: number;
   unpaidCustomerDebtItems: CustomerDebtItem[];
   supplierBalances: number;
@@ -388,17 +396,17 @@ export function computeCashAtHandAsOf(
     return 0;
   }
 
+  const cashLedger = buildCashRevenueLedger(fullData, { referenceDate: date });
   let cashIn = 0;
-  for (const s of fullData.sales) {
-    if (s.status !== 'Paid') continue;
-    const d = getIsoDay(s.date);
+  for (const ev of cashLedger.events) {
+    const d = getIsoDay(ev.date);
     if (!d || d > date || (startCutoff && d < startCutoff)) continue;
-    cashIn += Number(s.total) || 0;
+    cashIn += ev.revenue;
   }
 
   for (const a of fullData.posAccounts || []) {
     if (a.direction !== 'In' || a.status === 'Pending') continue;
-    if (a.entryType !== 'Credit Repayment' && a.entryType !== 'Capital In') continue;
+    if (a.entryType !== 'Capital In') continue;
     const d = getIsoDay(a.date);
     if (!d || d > date || (startCutoff && d < startCutoff)) continue;
     cashIn += Number(a.amount) || 0;
@@ -493,12 +501,13 @@ function getLinkedCreditReceiptNos(fullData: WorkbookData, asOfDate: string): Se
 
 /**
  * Computes the complete Financial Year report for a single calendar year (1 Jan – 31 Dec, EAT).
- * - P&L counts strictly that year's transactions (resets to 0 on 1 January).
- * - Gross Profit = Revenue - COGS. Net Profit = Gross Profit - Expenses.
+ * - Cash-basis P&L: revenue = money received at sale time + debt repayments received in this year
+ *   (including repayments of prior-year debts!) − refunds on active sales.
+ * - Proportional COGS: recognized in the same proportion as money received.
  * - Opening Stock & Cash carry directly from prior year's 31 December closing balances
  *   and are never counted as new revenue, purchases, or profit.
- * - Collecting an old customer debt adds Cash, NOT new revenue.
- * - Unpaid customer debts and supplier balances remain visible across years.
+ * - Credit given (unpaid portion of sales in this year) and Outstanding debts (collectible
+ *   balances carried across years, excluding written-off debts) are reported separately.
  */
 export function computeFinancialYearReport(
   fullData: WorkbookData,
@@ -526,12 +535,17 @@ export function computeFinancialYearReport(
     return Boolean(d && d >= periodStart && d <= periodEnd);
   };
 
-  const yearSales = fullData.sales.filter((s) => inYear(s.date));
   const yearExpenses = fullData.expenses.filter((e) => inYear(e.date));
   const yearPurchases = fullData.purchases.filter((p) => inYear(p.date));
   const yearAccounts = (fullData.posAccounts || []).filter((a) => inYear(a.date));
 
-  const costLookup = buildCostLookup(fullData.inventory, fullData.purchases);
+  const cashLedger = buildCashRevenueLedger(fullData, { referenceDate: periodEnd });
+  const cashMetrics = computeCashPeriodMetrics(cashLedger, {
+    startDate: periodStart,
+    endDate: periodEnd,
+    asOfDate: periodEnd,
+  });
+  const monthlyCash = buildCashMonthlyMap(cashLedger);
 
   // Initialize all 12 months (Jan..Dec) for clean year-over-year structure
   const months: YearMonthRow[] = YEAR_CLOSE_MONTH_LABELS.map((shortLabel, idx) => {
@@ -559,24 +573,17 @@ export function computeFinancialYearReport(
     };
   });
 
-  // Sales -> Monthly Revenue, Paid Revenue, COGS
-  let revenueRaw = 0;
-  let paidRevenueRaw = 0;
-  let cogsRaw = 0;
-  for (const s of yearSales) {
-    const d = getIsoDay(s.date);
-    if (!d) continue;
-    const mIdx = Number(d.slice(5, 7)) - 1;
-    if (mIdx < 0 || mIdx > 11) continue;
-    const rev = Number(s.total) || 0;
-    const cogs = calculateSaleCOGS(s, fullData.inventory, fullData.purchases, costLookup);
-    months[mIdx].invoiceCount += 1;
-    months[mIdx].revenue += rev;
-    months[mIdx].cogs += cogs;
-    if (s.status === 'Paid') months[mIdx].paidRevenue += rev;
-    revenueRaw += rev;
-    if (s.status === 'Paid') paidRevenueRaw += rev;
-    cogsRaw += cogs;
+  // Populate monthly cash-basis revenue, paidRevenue (= cashRevenue), and proportional COGS
+  for (let idx = 0; idx < 12; idx += 1) {
+    const monthKey = months[idx].monthKey;
+    const bucket = monthlyCash.get(monthKey);
+    if (!bucket) continue;
+    // Only include months up to periodEnd
+    if (`${monthKey}-01` > periodEnd) continue;
+    months[idx].invoiceCount = bucket.saleCount;
+    months[idx].revenue = bucket.cashRevenue;
+    months[idx].paidRevenue = bucket.cashRevenue;
+    months[idx].cogs = bucket.cogs;
   }
 
   // Expenses -> Monthly Expenses & Category Matrix
@@ -620,6 +627,7 @@ export function computeFinancialYearReport(
 
   // Finalize month-level P&L identities: GP = Rev - COGS, NP = GP - Expenses
   for (const m of months) {
+    const bucket = monthlyCash.get(m.monthKey);
     m.revenue = round2(m.revenue);
     m.paidRevenue = round2(m.paidRevenue);
     m.cogs = round2(m.cogs);
@@ -627,14 +635,19 @@ export function computeFinancialYearReport(
     m.receivedPurchases = round2(m.receivedPurchases);
     m.grossProfit = round2(m.revenue - m.cogs);
     m.netProfit = round2(m.grossProfit - m.expenses);
-    m.collectionRatePct = m.revenue > 0 ? (m.paidRevenue / m.revenue) * 100 : 0;
+    m.collectionRatePct =
+      bucket && bucket.fullSalesValue > 0
+        ? (bucket.saleDatePayments / bucket.fullSalesValue) * 100
+        : m.revenue > 0
+          ? 100
+          : 0;
     m.grossMarginPct = m.revenue > 0 ? (m.grossProfit / m.revenue) * 100 : 0;
     m.netMarginPct = m.revenue > 0 ? (m.netProfit / m.revenue) * 100 : 0;
   }
 
-  const revenue = round2(revenueRaw);
-  const paidRevenue = round2(paidRevenueRaw);
-  const cogs = round2(cogsRaw);
+  const revenue = cashMetrics.cashRevenue;
+  const paidRevenue = cashMetrics.cashRevenue;
+  const cogs = cashMetrics.recognizedCogs;
   const expenses = round2(expensesRaw);
   const grossProfit = round2(revenue - cogs);
   const netProfit = round2(grossProfit - expenses);
@@ -673,127 +686,35 @@ export function computeFinancialYearReport(
     options?.openingCashDate
   );
 
-  // Track credit repayments & capital injections in this year
-  // (Repayments of prior-year debts add Cash ONLY, never new revenue)
-  const priorYearCreditRefs = new Set<string>();
-  const priorYearCreditCustomers = new Set<string>();
-  for (const c of fullData.customerCredits || []) {
-    const cd = getIsoDay(c.date);
-    if (cd && cd < periodStart) {
-      if (c.creditRef) priorYearCreditRefs.add(c.creditRef.trim().toUpperCase());
-      if (c.receiptNo) priorYearCreditRefs.add(c.receiptNo.trim().toUpperCase());
-      if (c.customerName) priorYearCreditCustomers.add(c.customerName.trim().toLowerCase());
-    }
-  }
-  for (const s of fullData.sales) {
-    const sd = getIsoDay(s.date);
-    if (sd && sd < periodStart && (s.status === 'Pending' || s.status === 'Overdue')) {
-      if (s.invoiceNo) priorYearCreditRefs.add(s.invoiceNo.trim().toUpperCase());
-      if (s.customerName) priorYearCreditCustomers.add(s.customerName.trim().toLowerCase());
-    }
-  }
-
-  const currentYearCreditCustomers = new Set<string>();
-  for (const c of fullData.customerCredits || []) {
-    const cd = getIsoDay(c.date);
-    if (cd && cd >= periodStart && cd <= periodEnd && c.customerName) {
-      currentYearCreditCustomers.add(c.customerName.trim().toLowerCase());
-    }
-  }
-  for (const s of fullData.sales) {
-    const sd = getIsoDay(s.date);
-    if (sd && sd >= periodStart && sd <= periodEnd && (s.status === 'Pending' || s.status === 'Overdue') && s.customerName) {
-      currentYearCreditCustomers.add(s.customerName.trim().toLowerCase());
-    }
-  }
-  const prevYearToken = String(yearNumber - 1);
-
-  let creditRepaymentsRaw = 0;
-  let priorYearDebtCollectedRaw = 0;
+  // Capital injections in this year; debt repayments are already counted in cashLedger revenue & proportional COGS
   let capitalInRaw = 0;
   for (const a of yearAccounts) {
     if (a.direction !== 'In' || a.status === 'Pending') continue;
-    const amt = Number(a.amount) || 0;
     if (a.entryType === 'Capital In') {
-      capitalInRaw += amt;
-    } else if (a.entryType === 'Credit Repayment') {
-      creditRepaymentsRaw += amt;
-      const hay = `${a.refNo || ''} ${a.description || ''} ${a.notes || ''}`.toUpperCase();
-      const hayLower = hay.toLowerCase();
-      const matchesRef = Array.from(priorYearCreditRefs).some((ref) => ref && hay.includes(ref));
-      const mentionsPriorYear =
-        hay.includes('PRIOR') ||
-        hay.includes('OLD DEBT') ||
-        hay.includes('BROUGHT FORWARD') ||
-        hay.includes(prevYearToken);
-      const matchesPriorOnlyCustomer = Array.from(priorYearCreditCustomers).some(
-        (cust) => cust && !currentYearCreditCustomers.has(cust) && hayLower.includes(cust)
-      );
-      if (matchesRef || mentionsPriorYear || matchesPriorOnlyCustomer) {
-        priorYearDebtCollectedRaw += amt;
-      }
+      capitalInRaw += Number(a.amount) || 0;
     }
   }
+  const creditRepaymentsInYear = cashMetrics.debtRepaymentsReceived;
+  const priorYearDebtCollected = cashMetrics.priorYearDebtRepaymentsReceived;
+  const capitalInYear = round2(capitalInRaw);
 
-  // Unpaid customer debts & supplier balances remain visible across years (dated <= periodEnd)
-  const linkedCreditReceipts = getLinkedCreditReceiptNos(fullData, periodEnd);
-  const unpaidCustomerDebtItems: CustomerDebtItem[] = [];
-  let unpaidCustomerDebtsRaw = 0;
+  // Unpaid customer debts (collectible only — excludes written-off debts!) & supplier balances
+  const unpaidCustomerDebtItems: CustomerDebtItem[] = cashLedger.outstandingDebtItems
+    .filter((d) => !d.date || d.date <= periodEnd)
+    .map((d) => ({
+      id: d.id,
+      refNo: d.ref,
+      date: d.date || '—',
+      customerName: d.customerName,
+      source: (d.source === 'credit' ? 'Credit Ledger' : 'Unpaid Invoice') as 'Credit Ledger' | 'Unpaid Invoice',
+      balance: d.balance,
+      status: d.isOverdue ? 'Overdue' : 'Open',
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date) || b.balance - a.balance);
 
-  for (const c of fullData.customerCredits || []) {
-    const cd = getIsoDay(c.date);
-    if (cd && cd > periodEnd) continue;
-    const bal = Math.max(0, round2(Number(c.balance) || 0));
-    if (bal <= 0.01) continue;
-    unpaidCustomerDebtsRaw += bal;
-    unpaidCustomerDebtItems.push({
-      id: c.id,
-      refNo: c.creditRef || c.receiptNo || 'CRD',
-      date: cd || '—',
-      customerName: c.customerName || 'Customer',
-      source: 'Credit Ledger',
-      balance: bal,
-      status: c.status || 'Open',
-    });
-  }
-
-  for (const s of fullData.sales) {
-    const sd = getIsoDay(s.date);
-    if (sd && sd > periodEnd) continue;
-    if (s.status !== 'Pending' && s.status !== 'Overdue') continue;
-    const invUpper = (s.invoiceNo || '').trim().toUpperCase();
-    const recMatch = (s.notes || '').match(/POS Receipt\s+([A-Za-z0-9-]+)/i);
-    const noteRefUpper = recMatch?.[1]?.toUpperCase() || '';
-    const alreadyInCredits = (fullData.customerCredits || []).some((c) => {
-      if (c.receiptId && s.id && c.receiptId === s.id) return true;
-      const credRec = (c.receiptNo || '').trim().toUpperCase();
-      if (credRec && invUpper && credRec === invUpper) return true;
-      if (credRec && noteRefUpper && credRec === noteRefUpper && linkedCreditReceipts.has(noteRefUpper)) {
-        return true;
-      }
-      return false;
-    });
-    if (alreadyInCredits) continue;
-    const rawBalance =
-      typeof s.balanceDue === 'number' && Number.isFinite(s.balanceDue)
-        ? s.balanceDue
-        : typeof s.amountPaid === 'number' && Number.isFinite(s.amountPaid)
-          ? (Number(s.total) || 0) - s.amountPaid
-          : Number(s.total) || 0;
-    const bal = Math.max(0, round2(rawBalance));
-    if (bal <= 0.01) continue;
-    unpaidCustomerDebtsRaw += bal;
-    unpaidCustomerDebtItems.push({
-      id: s.id,
-      refNo: s.invoiceNo || 'INV',
-      date: sd || '—',
-      customerName: s.customerName || 'Customer',
-      source: 'Unpaid Invoice',
-      balance: bal,
-      status: s.status,
-    });
-  }
-  unpaidCustomerDebtItems.sort((a, b) => a.date.localeCompare(b.date) || b.balance - a.balance);
+  const unpaidCustomerDebts = cashMetrics.outstandingDebts;
+  const creditGiven = cashMetrics.creditGiven;
+  const writtenOffDebts = cashMetrics.writtenOffDebts;
 
   const supplierBalanceItems: SupplierBalanceItem[] = [];
   let supplierBalancesRaw = 0;
@@ -815,11 +736,7 @@ export function computeFinancialYearReport(
   }
   supplierBalanceItems.sort((a, b) => a.date.localeCompare(b.date) || b.amount - a.amount);
 
-  const unpaidCustomerDebts = round2(unpaidCustomerDebtsRaw);
   const supplierBalances = round2(supplierBalancesRaw);
-  const creditRepaymentsInYear = round2(creditRepaymentsRaw);
-  const priorYearDebtCollected = round2(priorYearDebtCollectedRaw);
-  const capitalInYear = round2(capitalInRaw);
 
   const hashPayload = [
     year,
@@ -849,8 +766,11 @@ export function computeFinancialYearReport(
     isPastYear,
     isYtd,
     timezone: EAST_AFRICA_TZ,
-    invoiceCount: yearSales.length,
+    invoiceCount: cashMetrics.saleCount,
     revenue,
+    fullSalesValue: cashMetrics.fullSalesValue,
+    saleDatePayments: cashMetrics.saleDatePayments,
+    refundsOut: cashMetrics.refundsOut,
     paidRevenue,
     cogs,
     grossProfit,
@@ -870,6 +790,8 @@ export function computeFinancialYearReport(
     creditRepaymentsInYear,
     priorYearDebtCollected,
     capitalInYear,
+    creditGiven,
+    writtenOffDebts,
     unpaidCustomerDebts,
     unpaidCustomerDebtItems,
     supplierBalances,

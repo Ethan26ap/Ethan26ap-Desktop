@@ -29,7 +29,7 @@ export function DesktopLockScreen({ account, onUnlock, onSwitchAccount }: Props)
   return (
     <div className="min-h-screen flex items-center justify-center bg-[#FAFBF9] p-4">
       <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <h1 className="text-xl font-bold text-[#184C35]">LedgerSheet is locked</h1>
+        <h1 className="text-xl font-bold text-[#184C35]">UG Online Produce Store is locked</h1>
         <p className="text-sm text-slate-600">{account.email}</p>
         <label className="block text-sm font-medium">
           {kind === 'pin' ? 'Offline unlock PIN' : 'Password'}

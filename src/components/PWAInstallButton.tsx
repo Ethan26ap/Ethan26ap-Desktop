@@ -84,7 +84,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <button
         type="button"
         onClick={() => void handleClick()}
-        title="Install LedgerSheet as a desktop or mobile app"
+        title="Install UG Online Produce Store as a desktop or mobile app"
         className={buttonClasses}
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
@@ -115,7 +115,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     id="install-app-modal-title"
                     className="font-display font-bold text-sm leading-tight"
                   >
-                    Install LedgerSheet
+                    Install UG Online Produce Store
                   </h3>
                   <p className="text-[11px] text-emerald-100 truncate">
                     Desktop app, phone home screen &amp; offline backup
@@ -144,7 +144,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     type="text"
                     readOnly
                     value={displayUrl}
-                    aria-label="LedgerSheet install link"
+                    aria-label="UG Online Produce Store install link"
                     className="flex-1 min-w-0 px-2.5 py-2 rounded-lg bg-white border border-slate-200 font-mono text-[11px] text-[#2E170A] select-all"
                   />
                   <button
@@ -187,7 +187,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                       Scroll down and choose <strong>Add to Home Screen</strong>.
                     </li>
                     <li>
-                      Tap <strong>Add</strong> — LedgerSheet opens in its own full-screen window.
+                      Tap <strong>Add</strong> — UG Online Produce Store opens in its own full-screen window.
                     </li>
                   </ol>
                 </div>
@@ -202,7 +202,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                       <li>Paste the link into Chrome or Edge.</li>
                       <li>
                         Click the <strong>Install</strong> icon in the address bar, or{' '}
-                        <strong>⋮ → Apps / Cast, save &amp; share → Install LedgerSheet</strong>.
+                        <strong>⋮ → Apps / Cast, save &amp; share → Install UG Online Produce Store</strong>.
                       </li>
                       <li>Pin the shortcut to your Desktop or Taskbar.</li>
                     </ol>

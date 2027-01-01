@@ -375,6 +375,19 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
       .sort((a, b) => (a.invoiceNo || '').localeCompare(b.invoiceNo || ''));
   }, [open, data.sales, selectedSnapshotDate]);
 
+  const selectedDateSalesStats = useMemo(() => {
+    let total = 0;
+    let quantity = 0;
+    for (const s of selectedDateSales) {
+      total += Number(s.total) || 0;
+      quantity += Number(s.quantity) || 0;
+    }
+    return {
+      total: Math.round(total * 100) / 100,
+      quantity: Math.round(quantity * 100) / 100,
+    };
+  }, [selectedDateSales]);
+
   const selectedDateExpenses = useMemo(() => {
     if (!open || !selectedSnapshotDate) return [];
     return data.expenses
@@ -1526,29 +1539,34 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
                 </ul>
               </div>
 
-              {!showFullPeriod && selectedDateSales.length > 0 ? (
-                <div className="bg-white border border-teal-100 rounded-xl overflow-hidden">
-                  <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h4 className="font-display text-xs font-bold text-[#1C0E05]">
-                        Sales Recorded on {selectedDateSnapshot.date}
-                      </h4>
-                      <p className="text-[11px] text-[#4E2B16] font-mono tabular-nums mt-0.5">
-                        {selectedDateSales.length} sale{selectedDateSales.length === 1 ? '' : 's'} · {selectedDateSnapshot.unitsSoldOnDate.toLocaleString()} units
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onNavigate('sales');
-                      }}
-                      className="no-print inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800 cursor-pointer"
-                    >
-                      <span>Open Sales</span>
-                      <ArrowUpRight className="w-3.5 h-3.5" />
-                    </button>
+              {/* Sales Recorded on Selected Date */}
+              <div className="bg-white border border-teal-100 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-display text-xs font-bold text-[#1C0E05]">
+                      Sales Recorded on {selectedDateSnapshot.date}
+                    </h4>
+                    <p className="text-[11px] text-[#4E2B16] font-mono tabular-nums mt-0.5">
+                      {selectedDateSales.length} sale{selectedDateSales.length === 1 ? '' : 's'} · {selectedDateSalesStats.quantity.toLocaleString()} units
+                      {selectedDateSales.length > 0 ? ` · Total ${m(selectedDateSalesStats.total)}` : ''}
+                      {selectedDateSnapshot.paidRevenue > 0 || selectedDateSnapshot.revenue !== selectedDateSalesStats.total
+                        ? ` · Cash rev ${m(selectedDateSnapshot.revenue)}`
+                        : ''}
+                    </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onNavigate('sales');
+                    }}
+                    className="no-print inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800 cursor-pointer"
+                  >
+                    <span>Open Sales</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                {selectedDateSales.length > 0 ? (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-xs sm:text-[13px]">
                       <thead>
@@ -1599,20 +1617,24 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
                             Total for {selectedDateSnapshot.date}
                           </td>
                           <td className="py-2 px-3 text-right font-mono tabular-nums text-xs font-semibold text-[#1C0E05]">
-                            {selectedDateSnapshot.unitsSoldOnDate.toLocaleString()}
+                            {selectedDateSalesStats.quantity.toLocaleString()}
                           </td>
                           <td className="py-2 px-3 text-[11px] font-mono text-[#4E2B16] whitespace-nowrap">
                             Paid {m(selectedDateSnapshot.paidRevenue)}
                           </td>
                           <td className="py-2 px-4 text-right font-mono tabular-nums text-[13px] font-bold text-teal-800 whitespace-nowrap">
-                            {m(selectedDateSnapshot.revenue)}
+                            {m(selectedDateSalesStats.total)}
                           </td>
                         </tr>
                       </tfoot>
                     </table>
                   </div>
-                </div>
-              ) : null}
+                ) : (
+                  <p className="px-4 py-3 text-xs text-[#4E2B16]">
+                    No sales recorded on {selectedDateSnapshot.date}.
+                  </p>
+                )}
+              </div>
 
               {/* Expenses Recorded on Selected Date */}
               <div className="bg-white border border-teal-100 rounded-xl overflow-hidden">
@@ -2001,7 +2023,7 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
                     </div>
                     {summary.yearReport && summary.yearReport.priorYearDebtCollected > 0 ? (
                       <div className="text-[10px] font-mono text-emerald-700 mt-0.5">
-                        +{m(summary.yearReport.priorYearDebtCollected)} old debt collected (cash only)
+                        +{m(summary.yearReport.priorYearDebtCollected)} old debt collected (included in FY revenue)
                       </div>
                     ) : null}
                   </div>
@@ -2109,11 +2131,16 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-[#633A1E] mt-1">
-                    {summary.yearReport.unpaidCustomerDebtItems.length} open balance{summary.yearReport.unpaidCustomerDebtItems.length === 1 ? '' : 's'} as of {summary.yearReport.periodEnd}. Collecting an old debt adds cash, not new revenue.
+                    {summary.yearReport.unpaidCustomerDebtItems.length} collectible balance{summary.yearReport.unpaidCustomerDebtItems.length === 1 ? '' : 's'} as of {summary.yearReport.periodEnd} · Credit given in FY {summary.yearReport.year}: <span className="font-mono font-semibold">{m(summary.yearReport.creditGiven)}</span>. Debt repayments count as revenue in the year received.
                   </p>
                   {summary.yearReport.priorYearDebtCollected > 0 ? (
                     <div className="mt-2 px-2.5 py-1.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-800">
-                      Old debts collected in FY {summary.yearReport.year}: <span className="font-mono font-bold">{m(summary.yearReport.priorYearDebtCollected)}</span> (added to cash only)
+                      Old debts collected in FY {summary.yearReport.year}: <span className="font-mono font-bold">{m(summary.yearReport.priorYearDebtCollected)}</span> (included in FY revenue &amp; proportional COGS)
+                    </div>
+                  ) : null}
+                  {summary.yearReport.writtenOffDebts > 0 ? (
+                    <div className="mt-1.5 text-[11px] text-slate-600">
+                      Written-off debts excluded from revenue &amp; debts: <span className="font-mono font-semibold">{m(summary.yearReport.writtenOffDebts)}</span>
                     </div>
                   ) : null}
                 </div>
@@ -2903,11 +2930,21 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
             <MetricListCard
               title="Cash Flow, Receivables & Credit"
               rows={[
-                { label: 'Collected Revenue (Paid)', value: m(summary.paidRevenue), note: `${summary.collectionRatePct.toFixed(1)}% collection rate`, tone: 'positive' },
+                { label: 'Cash Revenue (Received)', value: m(summary.paidRevenue), note: `Full sales ${m(summary.fullSalesValue)} · ${summary.collectionRatePct.toFixed(1)}% paid on sale date`, tone: 'positive' },
+                ...(summary.debtRepaymentsReceived > 0
+                  ? [
+                      {
+                        label: 'Debt Repayments Received',
+                        value: m(summary.debtRepaymentsReceived),
+                        note: 'Counted as revenue & proportional COGS on payment date',
+                        tone: 'positive' as const,
+                      },
+                    ]
+                  : []),
                 {
                   label: `Cash Collected (as of ${summary.cashAtHandDate || 'Latest Day'})`,
                   value: m(summary.cashAtHandTotalCashCollected),
-                  note: `${summary.cashAtHandPaidSalesCount} paid sale${summary.cashAtHandPaidSalesCount === 1 ? '' : 's'} (${m(summary.cashAtHandPaidRevenue)})${summary.cashAtHandCreditRepayments > 0 ? ` + ${m(summary.cashAtHandCreditRepayments)} credit repaid` : ''}${summary.cashAtHandCapitalIn > 0 ? ` + ${m(summary.cashAtHandCapitalIn)} capital in` : ''}`,
+                  note: `${summary.cashAtHandPaidSalesCount} sale${summary.cashAtHandPaidSalesCount === 1 ? '' : 's'} paid (${m(summary.cashAtHandPaidRevenue)})${summary.cashAtHandCreditRepayments > 0 ? ` + ${m(summary.cashAtHandCreditRepayments)} credit repaid` : ''}${summary.cashAtHandCapitalIn > 0 ? ` + ${m(summary.cashAtHandCapitalIn)} capital in` : ''}`,
                   tone: 'positive',
                 },
                 ...(summary.cashAtHandCapitalIn > 0
@@ -2938,9 +2975,19 @@ export const KpiSummaryModal: React.FC<KpiSummaryModalProps> = ({
                   value: m(summary.cashAtHandExpenseTotal),
                   note: `${summary.cashAtHandExpenseCount} paid entr${summary.cashAtHandExpenseCount === 1 ? 'y' : 'ies'}${summary.cashAtHandUnpaidExpensesExcluded > 0 ? ` · excl. ${m(summary.cashAtHandUnpaidExpensesExcluded)} unpaid/scheduled` : ''}`,
                 },
+                { label: 'Credit Given', value: m(summary.creditGiven), note: 'Unpaid portion of sales at sale date', tone: summary.creditGiven > 0 ? 'warn' : 'default' },
+                { label: 'Outstanding Debts', value: m(summary.outstandingDebts), note: `${summary.overdueCreditCount} overdue (${m(summary.overdueCreditBalance)})`, tone: summary.outstandingDebts > 0 ? 'warn' : 'default' },
+                ...(summary.writtenOffDebts > 0
+                  ? [
+                      {
+                        label: 'Written-Off Debts',
+                        value: m(summary.writtenOffDebts),
+                        note: 'Excluded from revenue & outstanding debts',
+                      },
+                    ]
+                  : []),
                 { label: 'Pending Invoices', value: m(summary.pendingRevenue), tone: summary.pendingRevenue > 0 ? 'warn' : 'default' },
                 { label: 'Overdue Invoices', value: m(summary.overdueRevenue), tone: summary.overdueRevenue > 0 ? 'negative' : 'positive' },
-                { label: 'Open Customer Credit', value: m(summary.openCreditBalance), note: `${summary.overdueCreditCount} overdue (${m(summary.overdueCreditBalance)})`, tone: summary.overdueCreditBalance > 0 ? 'warn' : 'default' },
                 { label: 'Days Sales Outstanding (DSO)', value: summary.dsoDays !== null ? `${summary.dsoDays.toFixed(0)} days` : '—' },
                 { label: 'Net Accounts & Till Balance', value: m(summary.netCashBalance), note: `${summary.accountBalances.length} wallets / accounts` },
               ]}

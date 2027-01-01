@@ -674,7 +674,11 @@ export function planLedgerAutomation(data: WorkbookData): AutomationPlan {
     }
   }
 
-  const monthlyPL = buildMonthlyPLSeries(data.sales, data.expenses, data.inventory, data.purchases);
+  const monthlyPL = buildMonthlyPLSeries(data.sales, data.expenses, data.inventory, data.purchases, {
+    posReceipts: data.posReceipts,
+    posAccounts: data.posAccounts,
+    customerCredits: data.customerCredits,
+  });
   const seenMonths = new Set<string>();
   for (const pt of monthlyPL) {
     if (!/^\d{4}-\d{2}$/.test(pt.sortKey)) continue;

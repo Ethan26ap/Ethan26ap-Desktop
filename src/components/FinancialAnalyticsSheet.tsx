@@ -15,6 +15,7 @@ import {
 } from 'recharts';
 import { ArrowUpRight, Download, FileSpreadsheet, TrendingDown, TrendingUp } from 'lucide-react';
 import { exportRowsToCSV, formatCompactMoney, formatMoney } from '../lib/formatters';
+import { buildCashRevenueLedger } from '../lib/cashRevenue';
 import {
   buildMonthlyPLSeries,
   computeFinancialRatios,
@@ -63,46 +64,103 @@ export const FinancialAnalyticsSheet: React.FC<FinancialAnalyticsSheetProps> = (
     [data.expenses, range]
   );
 
+  const rangeStartDate = useMemo(() => {
+    if (range === 'all') return undefined;
+    const now = new Date();
+    const days = range === '90d' ? 90 : range === '6m' ? 183 : 365;
+    const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    return cutoff.toISOString().slice(0, 10);
+  }, [range]);
+
   const ratios = useMemo(
-    () => computeFinancialRatios(data, filteredSales, filteredExpenses),
-    [data, filteredSales, filteredExpenses]
+    () =>
+      computeFinancialRatios(
+        data,
+        data.sales,
+        filteredExpenses,
+        rangeStartDate ? { startDate: rangeStartDate } : undefined
+      ),
+    [data, filteredExpenses, rangeStartDate]
   );
 
   const bridgeSteps = useMemo(() => computeProfitBridge(ratios), [ratios]);
 
   const monthlyPL = useMemo(
-    () => buildMonthlyPLSeries(filteredSales, filteredExpenses, data.inventory, data.purchases),
-    [filteredSales, filteredExpenses, data.inventory, data.purchases]
+    () =>
+      buildMonthlyPLSeries(data.sales, filteredExpenses, data.inventory, data.purchases, {
+        posReceipts: data.posReceipts,
+        posAccounts: data.posAccounts,
+        customerCredits: data.customerCredits,
+        startDate: rangeStartDate,
+      }),
+    [data.sales, filteredExpenses, data.inventory, data.purchases, data.posReceipts, data.posAccounts, data.customerCredits, rangeStartDate]
   );
 
   const forecast = useMemo(() => computeOLSForecast(monthlyPL, 3), [monthlyPL]);
 
   const chartData = showForecast && monthlyPL.length >= 2 ? forecast.points : monthlyPL;
 
+  const cashLedger = useMemo(() => buildCashRevenueLedger(data), [data]);
+
+  const filteredCashEvents = useMemo(() => {
+    if (!rangeStartDate) return cashLedger.events;
+    return cashLedger.events.filter((ev) => ev.date >= rangeStartDate);
+  }, [cashLedger, rangeStartDate]);
+
+  const saleById = useMemo(() => {
+    const map = new Map<string, typeof data.sales[number]>();
+    for (const s of data.sales) {
+      map.set(s.id, s);
+    }
+    return map;
+  }, [data.sales]);
+
+  const acctById = useMemo(() => {
+    return (data.posAccounts || []).map((a) => ({
+      id: a.id,
+      method: a.account || 'Cash',
+    }));
+  }, [data.posAccounts]);
+
   const revenueByCategory = useMemo(() => {
     const map = new Map<string, number>();
-    for (const s of filteredSales) {
-      map.set(s.category, (map.get(s.category) || 0) + s.total);
+    for (const ev of filteredCashEvents) {
+      const linked = ev.saleId ? saleById.get(ev.saleId) : undefined;
+      const cat = linked?.category || 'General';
+      map.set(cat, (map.get(cat) || 0) + ev.revenue);
     }
     return Array.from(map.entries())
       .map(([name, value]) => ({ name, value: Math.round(value * 100) / 100 }))
+      .filter((row) => Math.abs(row.value) > 0.009)
       .sort((a, b) => b.value - a.value);
-  }, [filteredSales]);
+  }, [filteredCashEvents, saleById]);
 
   const paymentMix = useMemo(() => {
     const map = new Map<string, number>();
-    for (const s of filteredSales) {
-      map.set(s.paymentMethod, (map.get(s.paymentMethod) || 0) + s.total);
+    for (const ev of filteredCashEvents) {
+      const linked = ev.saleId ? saleById.get(ev.saleId) : undefined;
+      let acctMethod: string | undefined;
+      if (ev.id.startsWith('rep-') || ev.id.startsWith('rf-')) {
+        const rest = ev.id.startsWith('rep-') ? ev.id.slice(4) : ev.id.slice(3);
+        const matched = acctById.find((a) => rest === `${a.id}-unlinked` || rest.startsWith(`${a.id}-`));
+        acctMethod = matched?.method;
+      }
+      const method = acctMethod || linked?.paymentMethod || 'Cash';
+      map.set(method, (map.get(method) || 0) + ev.revenue);
     }
     return Array.from(map.entries())
       .map(([method, total]) => ({ method, total: Math.round(total * 100) / 100 }))
+      .filter((row) => Math.abs(row.total) > 0.009)
       .sort((a, b) => b.total - a.total);
-  }, [filteredSales]);
+  }, [filteredCashEvents, saleById, acctById]);
 
   const statusRows = [
-    { label: 'Paid', amount: ratios.paidRevenue, tone: 'bg-emerald-600', textTone: 'text-emerald-700' },
-    { label: 'Pending', amount: ratios.pendingRevenue, tone: 'bg-amber-500', textTone: 'text-amber-700' },
-    { label: 'Overdue', amount: ratios.overdueRevenue, tone: 'bg-red-600', textTone: 'text-red-700' },
+    { label: 'Received Revenue (Cash Basis)', amount: ratios.revenue, tone: 'bg-emerald-600', textTone: 'text-emerald-700' },
+    { label: 'Credit Given (at Sale)', amount: ratios.creditGiven, tone: 'bg-amber-500', textTone: 'text-amber-700' },
+    { label: 'Outstanding Debts', amount: ratios.outstandingDebts, tone: 'bg-red-600', textTone: 'text-red-700' },
+    ...(ratios.writtenOffDebts > 0.01
+      ? [{ label: 'Written-Off Debts', amount: ratios.writtenOffDebts, tone: 'bg-stone-500', textTone: 'text-stone-700' }]
+      : []),
   ];
 
   const handleExportPLCSV = () => {
@@ -502,7 +560,8 @@ export const FinancialAnalyticsSheet: React.FC<FinancialAnalyticsSheetProps> = (
           <p className="text-xs text-[#4E2B16] mt-0.5 mb-5">Collected vs. outstanding receivables</p>
           <div className="space-y-4">
             {statusRows.map((row) => {
-              const pct = ratios.revenue > 0 ? (row.amount / ratios.revenue) * 100 : 0;
+              const base = Math.max(ratios.fullSalesValue, ratios.revenue, ratios.outstandingDebts, 0);
+              const pct = base > 0 ? Math.min(100, (row.amount / base) * 100) : 0;
               return (
                 <div key={row.label} className="space-y-1.5">
                   <div className="flex items-center justify-between text-sm">

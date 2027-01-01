@@ -152,7 +152,7 @@ public class MainActivity extends Activity {
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(20000);
             c.setReadTimeout(60000);
-            c.setRequestProperty("User-Agent", "LedgerSheet");
+            c.setRequestProperty("User-Agent", "UG Online Produce Store");
             try {
                 int code = c.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
@@ -359,7 +359,7 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 public void run() {
                     PrintManager manager = (PrintManager) getSystemService(Context.PRINT_SERVICE);
-                    manager.print("LedgerSheet", web.createPrintDocumentAdapter("LedgerSheet"),
+                    manager.print("UG Online Produce Store", web.createPrintDocumentAdapter("UG Online Produce Store"),
                             new PrintAttributes.Builder().build());
                 }
             });

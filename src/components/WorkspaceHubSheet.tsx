@@ -666,7 +666,7 @@ export const WorkspaceHubSheet: React.FC<WorkspaceHubSheetProps> = ({
     <div className="space-y-6">
       <SheetHeader
         title="Google Workspace Hub"
-        description="Sync LedgerSheet tables with Google Sheets, publish live Google Forms for online orders & bookings, and send order or refund alerts via Google Chat."
+        description="Sync UG Online Produce Store tables with Google Sheets, publish live Google Forms for online orders & bookings, and send order or refund alerts via Google Chat."
         secondaryAction={
           token ? (
             <button
@@ -844,7 +844,7 @@ export const WorkspaceHubSheet: React.FC<WorkspaceHubSheetProps> = ({
               <div className="space-y-4">
                 <section className="bg-white border border-orange-200/80 rounded-2xl p-5 shadow-sm space-y-3">
                   <h3 className="font-display text-sm font-bold text-[#23140A]">
-                    Create New LedgerSheet Workbook
+                    Create New UG Online Produce Store Workbook
                   </h3>
                   <input
                     type="text"

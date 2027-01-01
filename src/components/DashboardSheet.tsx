@@ -30,6 +30,7 @@ import {
   formatDateShort,
   formatMoney,
 } from '../lib/formatters';
+import { buildCashMonthlyMap, buildCashRevenueLedger } from '../lib/cashRevenue';
 import { computeFinancialRatios, computeLedgerAudit } from '../lib/ledgerAnalytics';
 import { buildLiveActivityFeed, type LiveSyncMeta } from '../lib/ledgerAutomation';
 import type { SheetId, WorkbookData } from '../types/workbook';
@@ -232,6 +233,8 @@ export const DashboardSheet: React.FC<DashboardSheetProps> = ({
     };
   }, [ratios, inventory, sales, customers, staff]);
 
+  const cashLedger = useMemo(() => buildCashRevenueLedger(data), [data]);
+
   const monthlyChartData = useMemo(() => {
     const bucket = new Map<string, { month: string; sortKey: string; revenue: number; expenses: number }>();
     const ensure = (iso: string) => {
@@ -246,9 +249,10 @@ export const DashboardSheet: React.FC<DashboardSheetProps> = ({
       }
       return bucket.get(key)!;
     };
-    for (const s of sales) {
-      const b = ensure(s.date);
-      if (b) b.revenue += Number(s.total) || 0;
+    const monthlyCash = buildCashMonthlyMap(cashLedger);
+    for (const [monthKey, vals] of monthlyCash.entries()) {
+      const b = ensure(`${monthKey}-01`);
+      if (b) b.revenue += vals.cashRevenue;
     }
     for (const e of expenses) {
       const b = ensure(e.date);
@@ -262,7 +266,7 @@ export const DashboardSheet: React.FC<DashboardSheetProps> = ({
         Revenue: Math.round(item.revenue * 100) / 100,
         Expenses: Math.round(item.expenses * 100) / 100,
       }));
-  }, [sales, expenses]);
+  }, [cashLedger, expenses]);
 
   const expenseBreakdown = useMemo(() => {
     const map = new Map<string, number>();
@@ -318,7 +322,7 @@ export const DashboardSheet: React.FC<DashboardSheetProps> = ({
               </div>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-orange-50 font-medium drop-shadow-[0_1px_1px_rgba(27,10,3,0.45)]">
-                  <span>{profile?.industry || 'Business Workbook'}</span>
+                  <span>{profile?.industry || 'UG Online Produce Store'}</span>
                   <span aria-hidden="true" className="text-orange-200/90">·</span>
                   <span>{profile?.businessType || 'Company'}</span>
                   {profile?.foundedYear && (
@@ -558,18 +562,22 @@ export const DashboardSheet: React.FC<DashboardSheetProps> = ({
           className="v32-kpi-card text-left rounded-2xl p-5 cursor-pointer group"
         >
           <div className="flex items-center justify-between text-xs font-medium text-[#4E2B16]">
-            <span>Total Revenue</span>
+            <span>Revenue (Received)</span>
             <ArrowUpRight className="w-4 h-4 text-orange-600 group-hover:text-orange-800 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all" />
           </div>
           <div className="font-mono tabular-nums text-xl font-semibold text-[#23140A] mt-2.5 tracking-tight">
             {formatMoney(stats.totalRevenue, currency)}
           </div>
-          <div className="text-xs text-[#4E2B16] mt-2.5 flex items-center gap-1.5">
-            <span className="text-emerald-700 font-medium font-mono tabular-nums">
-              {formatCompactMoney(stats.paidRevenue, currency)} collected
+          <div className="text-xs text-[#4E2B16] mt-2.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <span className="font-mono tabular-nums">
+              Sales {formatCompactMoney(ratios.fullSalesValue, currency)}
             </span>
             <span aria-hidden="true" className="text-orange-500">·</span>
-            <span className="font-mono tabular-nums">{sales.length} inv</span>
+            <span className="text-emerald-700 font-medium font-mono tabular-nums">
+              {ratios.debtRepaymentsReceived > 0
+                ? `+${formatCompactMoney(ratios.debtRepaymentsReceived, currency)} debt paid`
+                : `${ratios.invoiceCount} inv`}
+            </span>
           </div>
         </button>
 
@@ -683,6 +691,58 @@ export const DashboardSheet: React.FC<DashboardSheetProps> = ({
         </button>
       </section>
 
+      {/* Separate Credit Given & Outstanding Debts visibility */}
+      <section className="v32-card rounded-2xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-orange-100/80 text-sm">
+        <button
+          type="button"
+          onClick={() => onNavigate('credit')}
+          className="text-left px-5 py-3.5 hover:bg-orange-50/55 transition-colors cursor-pointer"
+        >
+          <div className="text-xs text-[#4E2B16]">Credit Given</div>
+          <div className="font-mono tabular-nums text-base font-semibold text-[#23140A] mt-0.5">
+            {formatMoney(ratios.creditGiven, currency)}
+          </div>
+          <div className="text-[11px] text-[#4E2B16]">Unpaid at time of sale</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate('credit')}
+          className="text-left px-5 py-3.5 hover:bg-orange-50/55 transition-colors cursor-pointer"
+        >
+          <div className="text-xs text-[#4E2B16]">Outstanding Debts</div>
+          <div className={`font-mono tabular-nums text-base font-semibold mt-0.5 ${ratios.outstandingDebts > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+            {formatMoney(ratios.outstandingDebts, currency)}
+          </div>
+          <div className="text-[11px] text-[#4E2B16]">Collectible unpaid balances</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate('credit')}
+          className="text-left px-5 py-3.5 hover:bg-orange-50/55 transition-colors cursor-pointer"
+        >
+          <div className="text-xs text-[#4E2B16]">Debt Repayments Received</div>
+          <div className="font-mono tabular-nums text-base font-semibold text-emerald-700 mt-0.5">
+            {formatMoney(ratios.debtRepaymentsReceived, currency)}
+          </div>
+          <div className="text-[11px] text-[#4E2B16]">Counted on payment date</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate('sales')}
+          className="text-left px-5 py-3.5 hover:bg-orange-50/55 transition-colors cursor-pointer"
+        >
+          <div className="text-xs text-[#4E2B16]">Full Recorded Sales</div>
+          <div className="font-mono tabular-nums text-base font-semibold text-[#23140A] mt-0.5">
+            {formatMoney(ratios.fullSalesValue, currency)}
+          </div>
+          <div className="text-[11px] text-[#4E2B16]">
+            {ratios.writtenOffDebts > 0
+              ? `Written off: ${formatCompactMoney(ratios.writtenOffDebts, currency)}`
+              : `${ratios.collectionRatePct.toFixed(0)}% paid on sale date`}
+          </div>
+        </button>
+      </section>
+
       {/* Analytics Row */}
       <section className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <div className="xl:col-span-7 v32-card rounded-2xl p-6 flex flex-col">
@@ -691,7 +751,7 @@ export const DashboardSheet: React.FC<DashboardSheetProps> = ({
               <h2 className="font-display text-base font-bold text-[#23140A]">
                 Revenue vs. Expenses
               </h2>
-              <p className="text-xs text-[#4E2B16] mt-0.5">Monthly totals synced from Sales and Expenses sheets</p>
+              <p className="text-xs text-[#4E2B16] mt-0.5">Monthly cash received (sales + debt repayments) vs. Expenses</p>
             </div>
             <div className="flex items-center gap-4 text-xs text-[#4A2511] shrink-0">
               <span className="flex items-center gap-1.5 font-medium">

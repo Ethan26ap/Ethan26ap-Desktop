@@ -12,6 +12,7 @@ import {
   YAxis,
 } from 'recharts';
 import { AlertCircle, ArrowUpRight, Package, UserCheck, Users } from 'lucide-react';
+import { buildCashRevenueLedger } from '../lib/cashRevenue';
 import { estimateMonthlyPayroll, formatCompactMoney, formatMoney } from '../lib/formatters';
 import type { SheetId, WorkbookData } from '../types/workbook';
 import { SheetHeader, StatusText } from './FormPrimitives';
@@ -50,11 +51,14 @@ export const OperationsDashboardSheet: React.FC<OperationsDashboardSheetProps> =
   );
 
   const topCustomers = useMemo(() => {
+    const ledger = buildCashRevenueLedger(data);
     const totals = new Map<string, number>();
-    for (const s of sales) {
-      totals.set(s.customerName, (totals.get(s.customerName) || 0) + s.total);
+    for (const ev of ledger.events) {
+      const name = (ev.customerName || 'Walk-in Customer').trim();
+      totals.set(name, (totals.get(name) || 0) + ev.revenue);
     }
     return Array.from(totals.entries())
+      .filter(([, revenue]) => revenue > 0)
       .map(([name, revenue]) => ({
         name: name.length > 18 ? `${name.slice(0, 16)}…` : name,
         fullName: name,
@@ -62,7 +66,7 @@ export const OperationsDashboardSheet: React.FC<OperationsDashboardSheetProps> =
       }))
       .sort((a, b) => b.revenue - a.revenue)
       .slice(0, 6);
-  }, [sales]);
+  }, [data]);
 
   const departmentStats = useMemo(() => {
     const map = new Map<string, { department: string; count: number; payroll: number }>();

@@ -30,11 +30,11 @@ export const OfflineIndicator: React.FC = () => {
       return;
     }
 
-    if (wasOfflineRef.current || pendingCount > 0) {
+    if (wasOfflineRef.current) {
       wasOfflineRef.current = false;
       let cancelled = false;
       setSyncingOnReconnect(true);
-      void triggerReconnectSync()
+      void triggerReconnectSync(true)
         .then(() => {
           if (cancelled) return;
           setSyncingOnReconnect(false);
@@ -51,7 +51,7 @@ export const OfflineIndicator: React.FC = () => {
         cancelled = true;
       };
     }
-  }, [isOnline, pendingCount]);
+  }, [isOnline]);
 
   useEffect(() => {
     return () => {

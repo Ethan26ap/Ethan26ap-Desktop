@@ -254,6 +254,7 @@ service cloud.firestore {
       let allowedKeys = [
         'ownerId', 'code', 'name', 'company', 'email', 'phone',
         'location', 'segment', 'status', 'notes',
+        'marketingSource', 'marketingOptIn', 'marketingOptInDate', 'marketingOptOutDate',
         'createdAt', 'updatedAt'
       ];
       let requiredKeys = [
@@ -274,6 +275,10 @@ service cloud.firestore {
         && isReqStr(data, 'segment', 1, 40)
         && isReqStr(data, 'status', 1, 40)
         && isOptStr(data, 'notes', 300)
+        && isOptStr(data, 'marketingSource', 80)
+        && isOptBool(data, 'marketingOptIn')
+        && isOptStr(data, 'marketingOptInDate', 20)
+        && isOptStr(data, 'marketingOptOutDate', 20)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }

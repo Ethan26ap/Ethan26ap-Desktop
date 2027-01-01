@@ -31,7 +31,7 @@ window.ledgerDesktop = { isDesktop: true };
   // Excel, CSV and receipt downloads
   function save(a) {
     if (!a.hasAttribute('download') || !/^(blob|data):/.test(a.href)) return false;
-    var name = a.getAttribute('download') || 'LedgerSheet file';
+    var name = a.getAttribute('download') || 'UG Online Produce Store file';
     fetch(a.href).then(function (r) { return r.blob(); }).then(function (blob) {
       var reader = new FileReader();
       reader.onload = function () {

@@ -12,7 +12,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { calculateTotalCOGS } from '../lib/formatters';
+import { buildCashRevenueLedger } from '../lib/cashRevenue';
 import {
   accountEmoji,
   formatAmountUG,
@@ -39,9 +39,19 @@ export const PosSummarySheet: React.FC<PosSummarySheetProps> = ({ data, currency
 
   const summary = useMemo(() => {
     const activeReceipts = posReceipts.filter((r) => r.status !== 'Refunded' && r.status !== 'Voided');
-    const posRevenue = activeReceipts.reduce((s, r) => s + r.total, 0);
-    const workbookSalesTotal = sales.reduce((s, r) => s + r.total, 0);
-    const totalCOGS = calculateTotalCOGS(sales, inventory, purchases);
+    const cashLedger = buildCashRevenueLedger(data);
+    const posRevenue = activeReceipts.reduce((s, r) => {
+      // Cash received on POS receipt (exclude unpaid credit balance until repaid)
+      const total = Math.max(0, Number(r.total) || 0);
+      const bal = typeof r.balanceDue === 'number' && Number.isFinite(r.balanceDue)
+        ? Math.max(0, Math.min(r.balanceDue, total))
+        : r.paymentMethod === 'Credit' && r.status === 'Pending'
+          ? total
+          : 0;
+      return s + Math.max(0, total - bal);
+    }, 0);
+    const cashRevenueTotal = cashLedger.totalCashRevenue;
+    const totalCOGS = cashLedger.totalRecognizedCogs;
     const totalVat = activeReceipts.reduce((s, r) => s + r.vatAmount, 0);
     const totalDiscounts = activeReceipts.reduce((s, r) => s + r.discount, 0);
     const totalExpenses = expenses.reduce((s, e) => s + e.amount, 0);
@@ -51,7 +61,16 @@ export const PosSummarySheet: React.FC<PosSummarySheetProps> = ({ data, currency
 
     const byChannelMap = new Map<string, number>();
     for (const r of activeReceipts) {
-      byChannelMap.set(r.paymentMethod, (byChannelMap.get(r.paymentMethod) || 0) + r.total);
+      const total = Math.max(0, Number(r.total) || 0);
+      const bal = typeof r.balanceDue === 'number' && Number.isFinite(r.balanceDue)
+        ? Math.max(0, Math.min(r.balanceDue, total))
+        : r.paymentMethod === 'Credit' && r.status === 'Pending'
+          ? total
+          : 0;
+      const paidOnReceipt = Math.max(0, total - bal);
+      if (paidOnReceipt > 0) {
+        byChannelMap.set(r.paymentMethod, (byChannelMap.get(r.paymentMethod) || 0) + paidOnReceipt);
+      }
     }
     const channelData = Array.from(byChannelMap.entries()).map(([name, value]) => ({
       name,
@@ -60,8 +79,9 @@ export const PosSummarySheet: React.FC<PosSummarySheetProps> = ({ data, currency
     }));
 
     const byDayMap = new Map<string, number>();
-    for (const r of activeReceipts) {
-      byDayMap.set(r.date, (byDayMap.get(r.date) || 0) + r.total);
+    for (const ev of cashLedger.events) {
+      if (!ev.date) continue;
+      byDayMap.set(ev.date, (byDayMap.get(ev.date) || 0) + ev.revenue);
     }
     const dailyData = Array.from(byDayMap.entries())
       .sort(([a], [b]) => a.localeCompare(b))
@@ -71,8 +91,14 @@ export const PosSummarySheet: React.FC<PosSummarySheetProps> = ({ data, currency
     const byCashierMap = new Map<string, { receipts: number; revenue: number; vat: number }>();
     for (const r of activeReceipts) {
       const entry = byCashierMap.get(r.cashierName) || { receipts: 0, revenue: 0, vat: 0 };
+      const total = Math.max(0, Number(r.total) || 0);
+      const bal = typeof r.balanceDue === 'number' && Number.isFinite(r.balanceDue)
+        ? Math.max(0, Math.min(r.balanceDue, total))
+        : r.paymentMethod === 'Credit' && r.status === 'Pending'
+          ? total
+          : 0;
       entry.receipts += 1;
-      entry.revenue += r.total;
+      entry.revenue += Math.max(0, total - bal);
       entry.vat += r.vatAmount;
       byCashierMap.set(r.cashierName, entry);
     }
@@ -92,7 +118,10 @@ export const PosSummarySheet: React.FC<PosSummarySheetProps> = ({ data, currency
       activeCount: activeReceipts.length,
       refundedCount: posReceipts.filter((r) => r.status === 'Refunded').length,
       posRevenue,
-      workbookSalesTotal,
+      cashRevenueTotal,
+      creditGiven: cashLedger.totalCreditGiven,
+      outstandingDebts: cashLedger.totalOutstandingDebts,
+      debtRepayments: cashLedger.totalDebtRepayments,
       totalVat,
       totalDiscounts,
       totalExpenses,
@@ -105,9 +134,10 @@ export const PosSummarySheet: React.FC<PosSummarySheetProps> = ({ data, currency
       cashierRows,
       walletBalances,
       totalWalletBalance,
-      netProfitEstimate: workbookSalesTotal - totalCOGS - totalExpenses,
+      grossProfitEstimate: cashRevenueTotal - totalCOGS,
+      netProfitEstimate: cashRevenueTotal - totalCOGS - totalExpenses,
     };
-  }, [posReceipts, posAccounts, inventory, purchases, expenses, sales]);
+  }, [data, posReceipts, posAccounts, inventory, expenses]);
 
   return (
     <div className="space-y-5">
@@ -133,12 +163,12 @@ export const PosSummarySheet: React.FC<PosSummarySheetProps> = ({ data, currency
       {/* Primary KPI Grid */}
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs text-[#4E2B16]">🛒 POS Counter Revenue</div>
+          <div className="text-xs text-[#4E2B16]">🛒 POS Cash Revenue Received</div>
           <div className="font-mono text-2xl font-bold text-[#14532D] tabular-nums mt-1.5">
             {formatAmountUG(summary.posRevenue, currency)}
           </div>
           <div className="text-[11px] text-[#4E2B16] mt-1 tabular-nums">
-            {summary.activeCount} completed · {summary.refundedCount} refunded
+            {summary.activeCount} active · {summary.refundedCount} refunded{summary.debtRepayments > 0 ? ` · +${formatAmountUG(summary.debtRepayments, currency)} debt paid` : ''}
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-5">
@@ -160,7 +190,7 @@ export const PosSummarySheet: React.FC<PosSummarySheetProps> = ({ data, currency
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs text-[#4E2B16]">📈 Total Workbook Profit Est.</div>
+          <div className="text-xs text-[#4E2B16]">📈 Total Workbook Profit (Cash Basis)</div>
           <div
             className={`font-mono text-2xl font-bold tabular-nums mt-1.5 ${
               summary.netProfitEstimate >= 0 ? 'text-emerald-700' : 'text-rose-700'
@@ -169,7 +199,17 @@ export const PosSummarySheet: React.FC<PosSummarySheetProps> = ({ data, currency
             {formatAmountUG(summary.netProfitEstimate, currency)}
           </div>
           <div className="text-[11px] text-[#4E2B16] mt-1 tabular-nums">
-            Gross Profit {formatAmountUG(summary.workbookSalesTotal - summary.totalCOGS, currency)} · Exp {formatAmountUG(summary.totalExpenses, currency)}
+            Gross Profit {formatAmountUG(summary.grossProfitEstimate, currency)} · Exp {formatAmountUG(summary.totalExpenses, currency)}
+          </div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="text-xs text-[#4E2B16]">📒 Credit Given / Outstanding Debts</div>
+          <div className="font-mono text-lg font-bold text-amber-700 tabular-nums mt-1.5">
+            {formatAmountUG(summary.outstandingDebts, currency)}
+            <span className="text-xs font-normal text-[#4E2B16] ml-1">owed</span>
+          </div>
+          <div className="text-[11px] text-[#4E2B16] mt-1 tabular-nums">
+            Credit given: {formatAmountUG(summary.creditGiven, currency)}
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-5">

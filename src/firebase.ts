@@ -19,26 +19,108 @@ import {
   initializeFirestore,
   memoryLocalCache,
   persistentLocalCache,
-  persistentMultipleTabManager,
+  persistentSingleTabManager,
   waitForPendingWrites,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
+const FIRESTORE_MEMORY_FALLBACK_KEY = 'ledgersheet_fs_memory_fallback';
+const FIRESTORE_RELOAD_TS_KEY = 'ledgersheet_fs_recovery_ts';
+
+function readSessionFlag(key: string): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionFlag(key: string, value: string | null): void {
+  try {
+    if (typeof window === 'undefined') return;
+    if (value === null) {
+      window.sessionStorage.removeItem(key);
+    } else {
+      window.sessionStorage.setItem(key, value);
+    }
+  } catch {
+    // ignore storage access issues
+  }
+}
+
+/**
+ * Deletes ONLY Firestore SDK's internal IndexedDB databases (`firestore/...`),
+ * never touching the app's own `ledgersheet_offline_cache_v1` snapshots or localStorage.
+ */
+async function purgeFirestoreInternalIndexedDb(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const dbFactory = indexedDB as IDBFactory & {
+      databases?: () => Promise<Array<{ name?: string }>>;
+    };
+    const names = new Set<string>();
+    if (typeof dbFactory.databases === 'function') {
+      const list = await dbFactory.databases();
+      for (const info of list) {
+        if (info.name && info.name.startsWith('firestore')) {
+          names.add(info.name);
+        }
+      }
+    }
+    const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const appName = app.name || '[DEFAULT]';
+    names.add(`firestore/${appName}/${firebaseConfig.projectId}/${dbId}/main`);
+    names.add(`firestore/${appName}/${firebaseConfig.projectId}/(default)/main`);
+
+    await Promise.all(
+      Array.from(names).map(
+        (name) =>
+          new Promise<void>((resolve) => {
+            try {
+              const req = indexedDB.deleteDatabase(name);
+              req.onsuccess = () => resolve();
+              req.onerror = () => resolve();
+              req.onblocked = () => resolve();
+            } catch {
+              resolve();
+            }
+          })
+      )
+    );
+  } catch {
+    // best-effort cleanup
+  }
+}
+
 function createFirestoreInstance() {
   const baseOptions = {
-    experimentalForceLongPolling: true,
-    experimentalLongPollingOptions: { timeoutSeconds: 15 },
+    experimentalAutoDetectLongPolling: true,
     ignoreUndefinedProperties: true,
   };
+  const forceMemoryCache = readSessionFlag(FIRESTORE_MEMORY_FALLBACK_KEY) === '1';
+  if (forceMemoryCache) {
+    // Clean any corrupted Firestore IndexedDB store in the background while booting safely in memory.
+    void purgeFirestoreInternalIndexedDb().then(() => {
+      writeSessionFlag(FIRESTORE_MEMORY_FALLBACK_KEY, null);
+    });
+    return initializeFirestore(
+      app,
+      {
+        ...baseOptions,
+        localCache: memoryLocalCache(),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  }
   try {
     return initializeFirestore(
       app,
       {
         ...baseOptions,
         localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
+          tabManager: persistentSingleTabManager({ forceOwnership: true }),
         }),
       },
       firebaseConfig.firestoreDatabaseId
@@ -240,122 +322,100 @@ export function clearOfflineSyncError(): void {
 
 export interface CommitWriteOptions {
   /**
-   * When true and the browser is online, wait for the Firestore server write to
-   * actually settle instead of resolving early as 'queued' after timeoutMs.
-   * Ensures real server errors (such as permission-denied) propagate directly
-   * to the caller's retry/fallback/error-handling logic.
+   * Legacy option preserved for caller compatibility. All writes now commit
+   * immediately to Firestore's persistent local cache (IndexedDB) and finish
+   * uploading in the background without blocking the UI.
    */
   waitForServer?: boolean;
   timeoutMs?: number;
+  /** Optional callback invoked if the background server write fails (for retry/fallback). */
+  onBackgroundError?: (error: unknown) => void;
 }
 
 /**
- * Ensures Firestore writes (setDoc/updateDoc/deleteDoc/batch.commit) never hang
- * when offline or on flaky connections. While offline, Firestore queues the write
- * in IndexedDB immediately (surviving reloads/restarts) and syncs automatically
- * once connectivity returns.
+ * Ensures Firestore writes (setDoc/updateDoc/deleteDoc/batch.commit) complete
+ * instantly without lagging or waiting on network roundtrips. Because Firestore
+ * uses persistentLocalCache (IndexedDB), every write is durably saved locally
+ * immediately (surviving reloads/restarts) and uploads in FIFO order automatically.
+ * Any background server rejection is logged and surfaced via subscribeOfflineWrites
+ * (and optional onBackgroundError callback).
  */
 export function commitWrite(
   promise: Promise<void>,
   label = 'Changes',
   options?: CommitWriteOptions
 ): Promise<'synced' | 'queued'> {
-  if (!isBrowserOnline()) {
+  let settled = false;
+  let countedAsPending = false;
+  let pendingTimer: number | null = null;
+
+  const markPending = () => {
+    if (settled || countedAsPending) return;
+    countedAsPending = true;
+    if (pendingTimer !== null) {
+      window.clearTimeout(pendingTimer);
+      pendingTimer = null;
+    }
     pendingOfflineWrites += 1;
     notifyOfflineSyncListeners();
-    promise
-      .then(() => {
-        pendingOfflineWrites = Math.max(0, pendingOfflineWrites - 1);
-        notifyOfflineSyncListeners();
-      })
-      .catch((err) => {
-        pendingOfflineWrites = Math.max(0, pendingOfflineWrites - 1);
-        lastOfflineSyncError = `Could not sync ${label}: ${err instanceof Error ? err.message : String(err)}`;
-        console.error(lastOfflineSyncError, err);
-        notifyOfflineSyncListeners();
-      });
-    return Promise.resolve('queued');
+  };
+
+  if (!isBrowserOnline()) {
+    markPending();
+  } else if (typeof window !== 'undefined') {
+    pendingTimer = window.setTimeout(markPending, 2500);
   }
 
-  const waitForServer = Boolean(options?.waitForServer);
-  const timeoutMs = options?.timeoutMs ?? 3500;
-
-  return new Promise<'synced' | 'queued'>((resolve, reject) => {
-    let settled = false;
-    let timer: number | null = null;
-
-    const markQueued = () => {
-      if (settled) return;
+  promise
+    .then(() => {
       settled = true;
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
+      if (pendingTimer !== null) {
+        window.clearTimeout(pendingTimer);
+        pendingTimer = null;
       }
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('offline', handleOffline);
+      if (countedAsPending) {
+        pendingOfflineWrites = Math.max(0, pendingOfflineWrites - 1);
+        notifyOfflineSyncListeners();
       }
-      pendingOfflineWrites += 1;
+    })
+    .catch((err) => {
+      settled = true;
+      if (pendingTimer !== null) {
+        window.clearTimeout(pendingTimer);
+        pendingTimer = null;
+      }
+      if (countedAsPending) {
+        pendingOfflineWrites = Math.max(0, pendingOfflineWrites - 1);
+      }
+      if (options?.onBackgroundError) {
+        try {
+          options.onBackgroundError(err);
+        } catch (cbErr) {
+          console.error(`Background fallback failed for ${label}:`, cbErr);
+        }
+        notifyOfflineSyncListeners();
+        return;
+      }
+      lastOfflineSyncError = `Could not sync ${label}: ${err instanceof Error ? err.message : String(err)}`;
+      console.error(lastOfflineSyncError, err);
       notifyOfflineSyncListeners();
-      resolve('queued');
-    };
+    });
 
-    const handleOffline = () => {
-      markQueued();
-    };
-
-    const cleanup = () => {
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
-      }
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('offline', handleOffline);
-      }
-    };
-
-    if (waitForServer) {
-      if (typeof window !== 'undefined') {
-        window.addEventListener('offline', handleOffline, { once: true });
-      }
-    } else {
-      timer = window.setTimeout(markQueued, timeoutMs);
-    }
-
-    promise
-      .then(() => {
-        cleanup();
-        if (settled) {
-          pendingOfflineWrites = Math.max(0, pendingOfflineWrites - 1);
-          notifyOfflineSyncListeners();
-        } else {
-          settled = true;
-          resolve('synced');
-        }
-      })
-      .catch((err) => {
-        cleanup();
-        if (settled) {
-          pendingOfflineWrites = Math.max(0, pendingOfflineWrites - 1);
-          lastOfflineSyncError = `Could not sync ${label}: ${err instanceof Error ? err.message : String(err)}`;
-          console.error(lastOfflineSyncError, err);
-          notifyOfflineSyncListeners();
-        } else {
-          settled = true;
-          reject(err);
-        }
-      });
-  });
+  return Promise.resolve('queued');
 }
 
 export async function getDocOfflineSafe<T>(
-  ref: DocumentReference<T>
+  ref: DocumentReference<T>,
+  preferCache = false
 ): Promise<DocumentSnapshot<T> | null> {
-  if (!isBrowserOnline()) {
+  if (preferCache || !isBrowserOnline()) {
     try {
-      return await getDocFromCache(ref);
+      const cached = await getDocFromCache(ref);
+      if (cached) return cached;
     } catch {
-      return null;
+      if (!isBrowserOnline()) return null;
     }
+    if (!isBrowserOnline()) return null;
   }
   try {
     return await getDoc(ref);
@@ -372,12 +432,14 @@ export async function getDocOfflineSafe<T>(
   }
 }
 
-export async function triggerReconnectSync(): Promise<void> {
+export async function triggerReconnectSync(forceEnableNetwork = false): Promise<void> {
   if (!isBrowserOnline()) return;
-  try {
-    await enableNetwork(db);
-  } catch {
-    // Ignore if network is already active.
+  if (forceEnableNetwork) {
+    try {
+      await enableNetwork(db);
+    } catch {
+      // Ignore if network is already active.
+    }
   }
   await waitForPendingWrites(db);
 }
@@ -447,6 +509,66 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
     headers.set('Content-Type', 'application/json');
   }
   return fetch(input, { ...init, headers });
+}
+
+function isFirestoreInternalAssertion(reason: unknown): boolean {
+  const text =
+    reason instanceof Error
+      ? `${reason.name}: ${reason.message}`
+      : typeof reason === 'string'
+        ? reason
+        : String(reason || '');
+  return /FIRESTORE.*INTERNAL ASSERTION FAILED|Unexpected state \(ID:\s*[a-z0-9]+\)/i.test(text);
+}
+
+let firestoreRecoveryInProgress = false;
+
+function handleFirestoreInternalAssertion(): void {
+  if (firestoreRecoveryInProgress || typeof window === 'undefined') return;
+  firestoreRecoveryInProgress = true;
+  writeSessionFlag(FIRESTORE_MEMORY_FALLBACK_KEY, '1');
+
+  const now = Date.now();
+  const lastReloadTs = Number(readSessionFlag(FIRESTORE_RELOAD_TS_KEY) || '0');
+  const canAutoReload = !Number.isFinite(lastReloadTs) || now - lastReloadTs > 20_000;
+
+  void Promise.race([
+    purgeFirestoreInternalIndexedDb(),
+    new Promise<void>((resolve) => window.setTimeout(resolve, 500)),
+  ]).finally(() => {
+    if (canAutoReload) {
+      writeSessionFlag(FIRESTORE_RELOAD_TS_KEY, String(now));
+      window.location.reload();
+    } else {
+      lastOfflineSyncError =
+        'Firestore local sync cache reset needed. Please click Reload or refresh this page once.';
+      notifyOfflineSyncListeners();
+      firestoreRecoveryInProgress = false;
+    }
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('error', (event) => {
+    if (isFirestoreInternalAssertion(event.error || event.message)) {
+      event.preventDefault();
+      handleFirestoreInternalAssertion();
+    }
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    if (isFirestoreInternalAssertion(event.reason)) {
+      event.preventDefault();
+      handleFirestoreInternalAssertion();
+    }
+  });
+
+  if (isBrowserOnline()) {
+    void getDocFromServer(doc(db, 'test', 'connection')).catch((error) => {
+      if (error instanceof Error && error.message.includes('the client is offline')) {
+        console.error('Please check your Firebase configuration.');
+      }
+    });
+  }
 }
 
 

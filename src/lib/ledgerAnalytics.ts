@@ -1,10 +1,18 @@
 import { buildCostLookup, calculateSaleCOGS, calculateTotalCOGS } from './formatters';
+import {
+  buildCashMonthlyMap,
+  buildCashRevenueLedger,
+  computeCashPeriodMetrics,
+  isSaleVoidedOrRefunded,
+} from './cashRevenue';
 import { deriveInventoryStatus, round2 } from './validation';
 import type {
   CustomerCreditRecord,
   CustomerRecord,
   ExpenseRecord,
   InventoryItem,
+  PosAccountEntry,
+  PosReceipt,
   PurchaseRecord,
   SaleRecord,
   SheetId,
@@ -12,8 +20,28 @@ import type {
   WorkbookData,
 } from '../types/workbook';
 
+export interface CashLedgerContext {
+  posReceipts?: PosReceipt[];
+  posAccounts?: PosAccountEntry[];
+  customerCredits?: CustomerCreditRecord[];
+  startDate?: string;
+  endDate?: string;
+}
+
 export interface FinancialRatios {
+  /** Cash-basis revenue = money received at sale time + debt repayments received - refunds. */
   revenue: number;
+  /** Full gross face value of non-voided sales (still recorded in Sales sheet). */
+  fullSalesValue: number;
+  /** Money received on sale dates. */
+  saleDatePayments: number;
+  /** Debt repayments received in period (Cash, MoMo, Bank; includes prior-year debts). */
+  debtRepaymentsReceived: number;
+  /** Debt repayments received in period from debts originated in an earlier year. */
+  priorYearDebtRepayments: number;
+  /** Refunds deducted from active sales in period. */
+  refundsOut: number;
+  /** Proportional COGS recognized in the same ratio as money received. */
   cogs: number;
   grossProfit: number;
   grossMarginPct: number;
@@ -24,6 +52,12 @@ export interface FinancialRatios {
   paidRevenue: number;
   pendingRevenue: number;
   overdueRevenue: number;
+  /** Total credit given (unpaid portion of sales at sale date + standalone manual credits). */
+  creditGiven: number;
+  /** Current collectible unpaid debts (excludes paid, voided, refunded, written-off). */
+  outstandingDebts: number;
+  /** Written-off debts (excluded from outstandingDebts, never counted as revenue). */
+  writtenOffDebts: number;
   openCreditBalance: number;
   collectionRatePct: number;
   avgInvoice: number;
@@ -274,32 +308,118 @@ function computeStats(values: number[]): {
 export function computeFinancialRatios(
   data: WorkbookData,
   salesSlice: SaleRecord[] = data.sales,
-  expensesSlice: ExpenseRecord[] = data.expenses
+  expensesSlice: ExpenseRecord[] = data.expenses,
+  dateFilter?: { startDate?: string; endDate?: string; asOfDate?: string; year?: string; month?: string }
 ): FinancialRatios {
-  const revenue = salesSlice.reduce((sum, s) => sum + (Number(s.total) || 0), 0);
-  const paidRevenue = salesSlice
-    .filter((s) => s.status === 'Paid')
-    .reduce((sum, s) => sum + (Number(s.total) || 0), 0);
-  const pendingRevenue = salesSlice
-    .filter((s) => s.status === 'Pending')
-    .reduce((sum, s) => sum + (Number(s.total) || 0), 0);
-  const overdueRevenue = salesSlice
-    .filter((s) => s.status === 'Overdue')
-    .reduce((sum, s) => sum + (Number(s.total) || 0), 0);
-  const openCreditBalance = (data.customerCredits || []).reduce(
-    (sum, c) => sum + Math.max(0, Number(c.balance) || 0),
-    0
-  );
-  const taxCollected = salesSlice.reduce((sum, s) => sum + (Number(s.taxAmount) || 0), 0);
-  const cogs = calculateTotalCOGS(salesSlice, data.inventory, data.purchases);
+  const isFullSlice = salesSlice === data.sales && !dateFilter;
+  const ledger = buildCashRevenueLedger(data);
+  const periodMetrics = dateFilter
+    ? computeCashPeriodMetrics(ledger, dateFilter)
+    : isFullSlice
+      ? computeCashPeriodMetrics(ledger)
+      : (() => {
+          // When caller passed a pre-filtered sales slice (e.g. from FinancialAnalyticsSheet),
+          // build the slice ledger with matching posReceipts/posAccounts/credits if bounded by dates,
+          // or aggregate breakdowns for those exact sales.
+          const allowedIds = new Set(salesSlice.map((s) => s.id));
+          let saleDatePayments = 0;
+          let debtRepaymentsReceived = 0;
+          let priorYearDebtRepaymentsReceived = 0;
+          let refundsOut = 0;
+          let recognizedCogs = 0;
+          let fullSalesValue = 0;
+          let creditGiven = 0;
+          let saleCount = 0;
+          for (const sb of ledger.saleBreakdowns) {
+            if (!allowedIds.has(sb.saleId)) continue;
+            fullSalesValue = round2(fullSalesValue + sb.fullSaleValue);
+            creditGiven = round2(creditGiven + sb.creditGiven);
+            saleCount += 1;
+          }
+          for (const ev of ledger.events) {
+            if (ev.saleId && !allowedIds.has(ev.saleId)) continue;
+            if (!ev.saleId && !isFullSlice) {
+              // Only include unlinked repayments if their date falls within slice bounds
+              const dates = salesSlice.map((s) => (s.date || '').slice(0, 10)).filter(Boolean).sort();
+              if (dates.length > 0 && (ev.date < dates[0] || ev.date > dates[dates.length - 1])) {
+                continue;
+              }
+            }
+            recognizedCogs = round2(recognizedCogs + ev.cogs);
+            if (ev.type === 'sale_payment') saleDatePayments = round2(saleDatePayments + ev.revenue);
+            else if (ev.type === 'credit_repayment') {
+              debtRepaymentsReceived = round2(debtRepaymentsReceived + ev.revenue);
+              if (ev.isPriorYearDebt) {
+                priorYearDebtRepaymentsReceived = round2(priorYearDebtRepaymentsReceived + ev.revenue);
+              }
+            } else if (ev.type === 'refund') refundsOut = round2(refundsOut + Math.abs(ev.revenue));
+          }
+          const cashRevenue = round2(saleDatePayments + debtRepaymentsReceived - refundsOut);
+          const grossProfit = round2(cashRevenue - recognizedCogs);
+          return {
+            cashRevenue,
+            fullSalesValue,
+            saleDatePayments,
+            debtRepaymentsReceived,
+            priorYearDebtRepaymentsReceived,
+            refundsOut,
+            recognizedCogs,
+            grossProfit,
+            grossMarginPct: cashRevenue > 0 ? (grossProfit / cashRevenue) * 100 : 0,
+            creditGiven,
+            outstandingDebts: ledger.totalOutstandingDebts,
+            writtenOffDebts: ledger.totalWrittenOffDebts,
+            collectionRatioPct: fullSalesValue > 0 ? (saleDatePayments / fullSalesValue) * 100 : 0,
+            saleCount,
+            eventCount: 0,
+          };
+        })();
+
+  const revenue = periodMetrics.cashRevenue;
+  const fullSalesValue = periodMetrics.fullSalesValue;
+  const cogs = periodMetrics.recognizedCogs;
+  const paidRevenue = revenue;
+
+  // Remaining unpaid balances split by Pending vs Overdue across sales in slice (non-voided, non-written-off)
+  const sliceIds = new Set(salesSlice.map((s) => s.id));
+  let pendingRevenue = 0;
+  let overdueRevenue = 0;
+  for (const s of salesSlice) {
+    const bd = ledger.saleBreakdownById.get(s.id);
+    if (!bd || bd.isVoidedOrRefunded || bd.isWrittenOff) continue;
+    const unpaid = Math.max(0, round2(bd.fullSaleValue - bd.paidAtSale - bd.repaymentsReceived));
+    if (unpaid <= 0.01) continue;
+    if (s.status === 'Overdue') overdueRevenue = round2(overdueRevenue + unpaid);
+    else pendingRevenue = round2(pendingRevenue + unpaid);
+  }
+  // If a dateFilter was provided, ensure pending/overdue reflect that window
+  if (dateFilter && salesSlice === data.sales) {
+    pendingRevenue = 0;
+    overdueRevenue = 0;
+    for (const d of ledger.outstandingDebtItems) {
+      if (dateFilter.endDate && d.date && d.date > dateFilter.endDate) continue;
+      if (d.isOverdue) overdueRevenue = round2(overdueRevenue + d.balance);
+      else pendingRevenue = round2(pendingRevenue + d.balance);
+    }
+  }
+  void sliceIds;
+
+  const openCreditBalance = periodMetrics.outstandingDebts;
+  const taxCollected = salesSlice.reduce((sum, s) => {
+    const bd = ledger.saleBreakdownById.get(s.id);
+    if (!bd) return sum;
+    const ratio = bd.fullSaleValue > 0 ? Math.min(1, bd.totalRecognizedRevenue / bd.fullSaleValue) : 0;
+    return sum + (Number(s.taxAmount) || 0) * ratio;
+  }, 0);
   const expenses = expensesSlice.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-  const grossProfit = revenue - cogs;
-  const netProfit = revenue - cogs - expenses;
+  const grossProfit = round2(revenue - cogs);
+  const netProfit = round2(revenue - cogs - expenses);
   const grossMarginPct = revenue > 0 ? (grossProfit / revenue) * 100 : 0;
   const netMarginPct = revenue > 0 ? (netProfit / revenue) * 100 : 0;
   const opexRatioPct = revenue > 0 ? (expenses / revenue) * 100 : 0;
-  const collectionRatePct = revenue > 0 ? (paidRevenue / revenue) * 100 : 0;
-  const avgInvoice = salesSlice.length > 0 ? revenue / salesSlice.length : 0;
+  const collectionRatePct = fullSalesValue > 0 ? (periodMetrics.saleDatePayments / fullSalesValue) * 100 : (revenue > 0 ? 100 : 0);
+  const activeCount = periodMetrics.saleCount;
+  const avgInvoice = activeCount > 0 ? fullSalesValue / activeCount : 0;
   const stockValue = data.inventory.reduce((sum, i) => {
     const stored = Number(i.stockValue);
     if (Number.isFinite(stored) && stored > 0) return sum + stored;
@@ -314,28 +434,18 @@ export function computeFinancialRatios(
       ? Math.max(1, Math.round((Math.max(...saleTimes) - Math.min(...saleTimes)) / 86400000) + 1)
       : 30;
 
-  // Include standalone manual customer credits (not already linked to a Pending/Overdue POS sale) in receivables
-  const linkedCreditNotes = new Set<string>();
-  for (const s of salesSlice) {
-    if (s.status === 'Pending' || s.status === 'Overdue') {
-      const m = (s.notes || '').match(/POS Receipt\s+([A-Za-z0-9-]+)/i);
-      if (m?.[1]) linkedCreditNotes.add(m[1].toUpperCase());
-    }
-  }
-  const manualCreditReceivables = (data.customerCredits || []).reduce((sum, c) => {
-    const bal = Math.max(0, Number(c.balance) || 0);
-    if (bal <= 0.01) return sum;
-    const refNo = (c.receiptNo || '').trim().toUpperCase();
-    if (refNo && linkedCreditNotes.has(refNo)) return sum;
-    return sum + bal;
-  }, 0);
-  const receivables = pendingRevenue + overdueRevenue + manualCreditReceivables;
-  const dsoDays = revenue > 0 ? (receivables / revenue) * Math.max(daySpan, 30) : null;
+  const receivables = periodMetrics.outstandingDebts;
+  const dsoDays = fullSalesValue > 0 ? (receivables / fullSalesValue) * Math.max(daySpan, 30) : null;
   const annualizedCogs = daySpan > 0 ? (cogs / Math.max(daySpan, 30)) * 365 : 0;
   const inventoryTurnover = stockValue > 0 && cogs > 0 ? annualizedCogs / stockValue : null;
 
   return {
     revenue,
+    fullSalesValue,
+    saleDatePayments: periodMetrics.saleDatePayments,
+    debtRepaymentsReceived: periodMetrics.debtRepaymentsReceived,
+    priorYearDebtRepayments: periodMetrics.priorYearDebtRepaymentsReceived,
+    refundsOut: periodMetrics.refundsOut,
     cogs,
     grossProfit,
     grossMarginPct,
@@ -346,15 +456,18 @@ export function computeFinancialRatios(
     paidRevenue,
     pendingRevenue,
     overdueRevenue,
+    creditGiven: periodMetrics.creditGiven,
+    outstandingDebts: periodMetrics.outstandingDebts,
+    writtenOffDebts: periodMetrics.writtenOffDebts,
     openCreditBalance,
     collectionRatePct,
     avgInvoice,
-    taxCollected,
+    taxCollected: round2(taxCollected),
     stockValue,
     inventoryTurnover,
     dsoDays,
     daySpan,
-    invoiceCount: salesSlice.length,
+    invoiceCount: activeCount,
     expenseCount: expensesSlice.length,
   };
 }
@@ -455,7 +568,8 @@ export function buildMonthlyPLSeries(
   sales: SaleRecord[],
   expenses: ExpenseRecord[],
   inventory: InventoryItem[],
-  purchases: PurchaseRecord[]
+  purchases: PurchaseRecord[],
+  context?: CashLedgerContext
 ): MonthlyPLPoint[] {
   const bucket = new Map<
     string,
@@ -479,12 +593,22 @@ export function buildMonthlyPLSeries(
     return bucket.get(key)!;
   };
 
-  const costLookup = buildCostLookup(inventory, purchases);
-  for (const s of sales) {
-    const b = ensure(s.date);
+  const ledger = buildCashRevenueLedger({
+    sales,
+    inventory,
+    purchases,
+    posReceipts: context?.posReceipts,
+    posAccounts: context?.posAccounts,
+    customerCredits: context?.customerCredits,
+  });
+  const monthlyCash = buildCashMonthlyMap(ledger);
+  for (const [monthKey, vals] of monthlyCash.entries()) {
+    if (context?.startDate && monthKey < context.startDate.slice(0, 7)) continue;
+    if (context?.endDate && monthKey > context.endDate.slice(0, 7)) continue;
+    const b = ensure(`${monthKey}-01`);
     if (b) {
-      b.revenue += Number(s.total) || 0;
-      b.cogs += calculateSaleCOGS(s, inventory, purchases, costLookup);
+      b.revenue = round2(b.revenue + vals.cashRevenue);
+      b.cogs = round2(b.cogs + vals.cogs);
     }
   }
   for (const e of expenses) {
@@ -496,9 +620,9 @@ export function buildMonthlyPLSeries(
   return Array.from(bucket.values())
     .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
     .map((item) => {
-      const grossProfit = item.revenue - item.cogs;
-      const net = item.revenue - item.cogs - item.expenses;
-      runningNet += net;
+      const grossProfit = round2(item.revenue - item.cogs);
+      const net = round2(item.revenue - item.cogs - item.expenses);
+      runningNet = round2(runningNet + net);
       const margin = item.revenue > 0 ? (net / item.revenue) * 100 : 0;
       return {
         ...item,
@@ -620,7 +744,8 @@ export function computeWeekdaySeasonality(sales: SaleRecord[]): WeekdayPoint[] {
 export function computeParetoSKUs(
   inventory: InventoryItem[],
   sales: SaleRecord[],
-  purchases: PurchaseRecord[]
+  purchases: PurchaseRecord[],
+  context?: CashLedgerContext
 ): ParetoSKURow[] {
   const byName = new Map<string, number>();
   const bySku = new Map<string, number>();
@@ -656,59 +781,84 @@ export function computeParetoSKUs(
     Omit<ParetoSKURow, 'revenueSharePct' | 'cumulativeSharePct' | 'abcClass'>
   >();
 
-  const costLookup = buildCostLookup(inventory, purchases);
+  const ledger = buildCashRevenueLedger({
+    sales,
+    inventory,
+    purchases,
+    posReceipts: context?.posReceipts,
+    posAccounts: context?.posAccounts,
+    customerCredits: context?.customerCredits,
+  });
+
+  // Still count FULL non-voided quantity sold against inventory stock levels
   for (const s of sales) {
+    if (isSaleVoidedOrRefunded(s, context?.posReceipts || [])) continue;
     const desc = (s.itemDescription || '').trim();
     if (!desc) continue;
     const key = desc.toLowerCase();
     const qty = Number(s.quantity) || 0;
-    const rev = Number(s.total) || 0;
-    const cogs = calculateSaleCOGS(s, inventory, purchases, costLookup);
     const invIdx = byName.get(key) ?? bySku.get(key);
-
     if (invIdx !== undefined) {
       rows[invIdx].qtySold += qty;
-      rows[invIdx].revenue += rev;
-      rows[invIdx].cogs += cogs;
-      continue;
-    }
-
-    const existing = unlisted.get(key);
-    if (existing) {
-      existing.qtySold += qty;
-      existing.revenue += rev;
-      existing.cogs += cogs;
     } else {
-      unlisted.set(key, {
-        key: `sale-${key}`,
-        sku: 'UNLISTED',
-        itemName: desc,
-        category: s.category || 'Unlisted',
-        unit: 'units',
-        inInventory: false,
-        qtyStocked: 0,
-        qtySold: qty,
-        qtyLeft: 0,
-        unitCost: qty > 0 ? cogs / qty : 0,
-        sellingPrice: qty > 0 ? rev / qty : 0,
-        revenue: rev,
-        cogs,
-        grossProfit: 0,
-        grossMarginPct: 0,
-        sellThroughPct: 0,
-      });
+      const existing = unlisted.get(key);
+      if (existing) {
+        existing.qtySold += qty;
+      } else {
+        unlisted.set(key, {
+          key: `sale-${key}`,
+          sku: 'UNLISTED',
+          itemName: desc,
+          category: s.category || 'Unlisted',
+          unit: 'units',
+          inInventory: false,
+          qtyStocked: 0,
+          qtySold: qty,
+          qtyLeft: 0,
+          unitCost: 0,
+          sellingPrice: 0,
+          revenue: 0,
+          cogs: 0,
+          grossProfit: 0,
+          grossMarginPct: 0,
+          sellThroughPct: 0,
+        });
+      }
+    }
+  }
+
+  // Revenue and COGS use cash-basis recognition with proportional COGS!
+  for (const ev of ledger.events) {
+    if (ev.type === 'credit_repayment' && !ev.saleId) continue;
+    const desc = (ev.itemDescription || '').trim();
+    if (!desc) continue;
+    const key = desc.toLowerCase();
+    const invIdx = byName.get(key) ?? bySku.get(key);
+    if (invIdx !== undefined) {
+      rows[invIdx].revenue = round2(rows[invIdx].revenue + ev.revenue);
+      rows[invIdx].cogs = round2(rows[invIdx].cogs + ev.cogs);
+    } else {
+      const existing = unlisted.get(key);
+      if (existing) {
+        existing.revenue = round2(existing.revenue + ev.revenue);
+        existing.cogs = round2(existing.cogs + ev.cogs);
+      }
     }
   }
 
   const combined = [...rows, ...unlisted.values()]
     .map((r) => {
       const qtyLeft = r.inInventory ? round2(r.qtyStocked - r.qtySold) : 0;
-      const grossProfit = r.revenue - r.cogs;
+      const grossProfit = round2(r.revenue - r.cogs);
       const grossMarginPct = r.revenue > 0 ? (grossProfit / r.revenue) * 100 : 0;
       const sellThroughPct =
         r.inInventory && r.qtyStocked > 0 ? (r.qtySold / r.qtyStocked) * 100 : 0;
+      const unitCost = !r.inInventory && r.qtySold > 0 && r.cogs > 0 ? r.cogs / r.qtySold : r.unitCost;
+      const sellingPrice = !r.inInventory && r.qtySold > 0 && r.revenue > 0 ? r.revenue / r.qtySold : r.sellingPrice;
       return {
         ...r,
+        unitCost,
+        sellingPrice,
         qtyLeft,
         grossProfit,
         grossMarginPct,
@@ -738,7 +888,8 @@ export function computeParetoSKUs(
 export function computeCustomerRFM(
   customers: CustomerRecord[],
   sales: SaleRecord[],
-  credits: CustomerCreditRecord[] = []
+  credits: CustomerCreditRecord[] = [],
+  context?: Omit<CashLedgerContext, 'customerCredits'>
 ): { rows: CustomerRFMRow[]; concentration: ConcentrationMetrics } {
   const refMs = getReferenceDateMs({ sales });
   const directory = new Map<string, CustomerRecord>();
@@ -747,12 +898,22 @@ export function computeCustomerRFM(
     if (c.company) directory.set(c.company.trim().toLowerCase(), c);
   }
 
+  const ledger = buildCashRevenueLedger({
+    sales,
+    inventory: [],
+    purchases: [],
+    posReceipts: context?.posReceipts,
+    posAccounts: context?.posAccounts,
+    customerCredits: credits,
+  });
+
   const agg = new Map<
     string,
     { name: string; count: number; total: number; maxMs: number | null; lastDate: string; credit: number }
   >();
 
   for (const s of sales) {
+    if (isSaleVoidedOrRefunded(s, context?.posReceipts || [])) continue;
     const name = (s.customerName || '').trim() || 'Walk-in Customer';
     const key = name.toLowerCase();
     if (!agg.has(key)) {
@@ -760,7 +921,6 @@ export function computeCustomerRFM(
     }
     const entry = agg.get(key)!;
     entry.count += 1;
-    entry.total += Number(s.total) || 0;
     const ms = parseIsoMs(s.date);
     if (ms !== null && (entry.maxMs === null || ms > entry.maxMs)) {
       entry.maxMs = ms;
@@ -768,17 +928,28 @@ export function computeCustomerRFM(
     }
   }
 
-  for (const cr of credits) {
-    const name = (cr.customerName || '').trim();
+  // Monetary value uses cash-basis revenue received!
+  for (const ev of ledger.events) {
+    const name = (ev.customerName || '').trim() || 'Walk-in Customer';
+    const key = name.toLowerCase();
+    if (!agg.has(key)) {
+      agg.set(key, { name, count: 0, total: 0, maxMs: null, lastDate: '', credit: 0 });
+    }
+    agg.get(key)!.total = round2(agg.get(key)!.total + ev.revenue);
+  }
+
+  // Outstanding collectible credit only (excludes written-off debts)
+  for (const d of ledger.outstandingDebtItems) {
+    const name = (d.customerName || '').trim();
     if (!name) continue;
     const key = name.toLowerCase();
     if (!agg.has(key)) {
       agg.set(key, { name, count: 0, total: 0, maxMs: null, lastDate: '', credit: 0 });
     }
-    agg.get(key)!.credit += Math.max(0, Number(cr.balance) || 0);
+    agg.get(key)!.credit = round2(agg.get(key)!.credit + d.balance);
   }
 
-  const totalRevenue = sales.reduce((sum, s) => sum + (Number(s.total) || 0), 0);
+  const totalRevenue = ledger.totalCashRevenue;
   const rows: CustomerRFMRow[] = Array.from(agg.entries())
     .map(([key, e]) => {
       const dir = directory.get(key);

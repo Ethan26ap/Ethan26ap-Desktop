@@ -28,7 +28,8 @@ export type CustomOptionListKey =
   | 'online_order_channels'
   | 'online_order_statuses'
   | 'online_payment_statuses'
-  | 'online_payment_methods';
+  | 'online_payment_methods'
+  | 'marketing_sources';
 
 const STORAGE_KEY = 'ledgersheet:custom-options:v1';
 const CHANGE_EVENT = 'ledgersheet:custom-options-changed';

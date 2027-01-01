@@ -53,20 +53,29 @@ export const LedgerAuditSheet: React.FC<LedgerAuditSheetProps> = ({ data, onNavi
   const [severityFilter, setSeverityFilter] = useState<'ALL' | AuditSeverity>('ALL');
   const currency = data.profile?.currency || 'UGX';
 
+  const cashContext = useMemo(
+    () => ({
+      posReceipts: data.posReceipts,
+      posAccounts: data.posAccounts,
+      customerCredits: data.customerCredits,
+    }),
+    [data.posReceipts, data.posAccounts, data.customerCredits]
+  );
+
   const monthly = useMemo(
-    () => buildMonthlyPLSeries(data.sales, data.expenses, data.inventory, data.purchases),
-    [data.sales, data.expenses, data.inventory, data.purchases]
+    () => buildMonthlyPLSeries(data.sales, data.expenses, data.inventory, data.purchases, cashContext),
+    [data.sales, data.expenses, data.inventory, data.purchases, cashContext]
   );
 
   const forecast = useMemo(() => computeOLSForecast(monthly, 3), [monthly]);
   const weekday = useMemo(() => computeWeekdaySeasonality(data.sales), [data.sales]);
   const paretoRows = useMemo(
-    () => computeParetoSKUs(data.inventory, data.sales, data.purchases),
-    [data.inventory, data.sales, data.purchases]
+    () => computeParetoSKUs(data.inventory, data.sales, data.purchases, cashContext),
+    [data.inventory, data.sales, data.purchases, cashContext]
   );
   const { rows: rfmRows, concentration } = useMemo(
-    () => computeCustomerRFM(data.customers, data.sales, data.customerCredits || []),
-    [data.customers, data.sales, data.customerCredits]
+    () => computeCustomerRFM(data.customers, data.sales, data.customerCredits || [], cashContext),
+    [data.customers, data.sales, data.customerCredits, cashContext]
   );
   const supplierRows = useMemo(
     () => computeSupplierAnalytics(data.suppliers || [], data.purchases, data.inventory),

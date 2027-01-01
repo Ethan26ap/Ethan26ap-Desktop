@@ -1,3 +1,4 @@
+import { buildCashRevenueLedger } from './cashRevenue';
 import {
   computePurchasedQtyMap,
   computeStockLeftValuation,
@@ -241,8 +242,13 @@ export interface WorkbookKpiSummary {
   currency: CurrencyCode;
   periodLabel: string;
   totalRecords: number;
-  // 1. Profitability & P&L
+  // 1. Profitability & P&L (Cash-basis revenue + proportional COGS)
   revenue: number;
+  fullSalesValue: number;
+  saleDatePayments: number;
+  debtRepaymentsReceived: number;
+  priorYearDebtRepayments: number;
+  refundsOut: number;
   cogs: number;
   grossProfit: number;
   grossMarginPct: number;
@@ -265,6 +271,9 @@ export interface WorkbookKpiSummary {
   collectionRatePct: number;
   pendingRevenue: number;
   overdueRevenue: number;
+  creditGiven: number;
+  outstandingDebts: number;
+  writtenOffDebts: number;
   openCreditBalance: number;
   overdueCreditBalance: number;
   overdueCreditCount: number;
@@ -597,38 +606,41 @@ export function computeDailyCashAtHand(
     }
   }
 
-  // 1. Cumulative & day cash collected (Paid sales + posted Credit Repayments + Capital Injections)
+  // 1. Cumulative & day cash collected using shared cash-basis ledger
+  //    (includes part-payments at sale time + debt repayments on payment date - refunds, zero double-counting!)
+  const cashLedger = buildCashRevenueLedger(data, { referenceDate: resolvedDate });
   let paidRevenueBeforeRaw = 0;
   let paidRevenueOnDateRaw = 0;
   let paidSalesCountAsOfDate = 0;
   let totalRevenueAsOfDateRaw = 0;
-  for (const s of data.sales) {
-    const d = getIsoDay(s.date);
-    if (!d || d > resolvedDate || (startCutoff && d < startCutoff)) continue;
-    const total = Number(s.total) || 0;
-    totalRevenueAsOfDateRaw += total;
-    if (s.status === 'Paid') {
-      paidSalesCountAsOfDate += 1;
-      if (d === resolvedDate) {
-        paidRevenueOnDateRaw += total;
-      } else {
-        paidRevenueBeforeRaw += total;
-      }
-    }
-  }
   let creditRepaymentsBeforeRaw = 0;
   let creditRepaymentsOnDateRaw = 0;
   let creditRepaymentCountAsOfDate = 0;
-  for (const a of data.posAccounts || []) {
-    if (a.entryType !== 'Credit Repayment' || a.direction !== 'In' || a.status === 'Pending') continue;
-    const d = getIsoDay(a.date);
+
+  for (const sb of cashLedger.saleBreakdowns) {
+    const d = getIsoDay(sb.date);
     if (!d || d > resolvedDate || (startCutoff && d < startCutoff)) continue;
-    const amt = Number(a.amount) || 0;
-    creditRepaymentCountAsOfDate += 1;
-    if (d === resolvedDate) {
-      creditRepaymentsOnDateRaw += amt;
-    } else {
-      creditRepaymentsBeforeRaw += amt;
+    totalRevenueAsOfDateRaw += sb.fullSaleValue;
+    if (sb.paidAtSale > 0.005) {
+      paidSalesCountAsOfDate += 1;
+    }
+  }
+  for (const ev of cashLedger.events) {
+    const d = getIsoDay(ev.date);
+    if (!d || d > resolvedDate || (startCutoff && d < startCutoff)) continue;
+    if (ev.type === 'sale_payment' || ev.type === 'refund') {
+      if (d === resolvedDate) {
+        paidRevenueOnDateRaw += ev.revenue;
+      } else {
+        paidRevenueBeforeRaw += ev.revenue;
+      }
+    } else if (ev.type === 'credit_repayment') {
+      creditRepaymentCountAsOfDate += 1;
+      if (d === resolvedDate) {
+        creditRepaymentsOnDateRaw += ev.revenue;
+      } else {
+        creditRepaymentsBeforeRaw += ev.revenue;
+      }
     }
   }
   let capitalInBeforeRaw = 0;
@@ -902,7 +914,7 @@ export function buildMonthlyKpiBreakdown(
 
   return months.map(({ key, label }) => {
     const scoped = filterWorkbookByMonth(data, key);
-    const ratios = computeFinancialRatios(scoped);
+    const ratios = computeFinancialRatios(data, data.sales, scoped.expenses, { month: key });
     const receivedPurchases = scoped.purchases
       .filter((p) => p.status === 'Received')
       .reduce((sum, p) => sum + (Number(p.totalCost) || 0), 0);
@@ -975,11 +987,11 @@ export function buildDailyKpiBreakdown(
     const dayPurchases = data.purchases.filter((p) => getIsoDay(p.date) === date);
     const dayReceipts = (data.posReceipts || []).filter((r) => getIsoDay(r.date) === date);
 
-    const ratios = computeFinancialRatios(
-      { ...data, sales: daySales, expenses: dayExpenses, purchases: dayPurchases },
-      daySales,
-      dayExpenses
-    );
+    const ratios = computeFinancialRatios(data, data.sales, dayExpenses, {
+      startDate: date,
+      endDate: date,
+      asOfDate: date,
+    });
 
     const receivedPurchases = roundMoney(
       dayPurchases
@@ -1054,11 +1066,11 @@ export function buildSelectedDateSnapshot(
     (r) => r.status !== 'Voided' && r.status !== 'Refunded'
   );
 
-  const ratios = computeFinancialRatios(
-    { ...fullData, sales: daySales, expenses: dayExpenses, purchases: dayPurchases },
-    daySales,
-    dayExpenses
-  );
+  const ratios = computeFinancialRatios(fullData, fullData.sales, dayExpenses, {
+    startDate: date,
+    endDate: date,
+    asOfDate: date,
+  });
 
   const unitsSoldOnDate = roundMoney(
     daySales.reduce((sum, s) => sum + (Number(s.quantity) || 0), 0)
@@ -1165,15 +1177,10 @@ export function buildSelectedDateSnapshot(
     return d !== null && d <= date;
   });
   const asOfRatios = computeFinancialRatios(
-    {
-      ...fullData,
-      sales: salesUpToDate,
-      expenses: expensesUpToDate,
-      purchases: purchasesUpToDate,
-      inventory: inventoryAsOfDate,
-    },
-    salesUpToDate,
-    expensesUpToDate
+    fullData,
+    fullData.sales,
+    expensesUpToDate,
+    { endDate: date, asOfDate: date }
   );
 
   // Top item and top customer strictly for this date
@@ -1350,11 +1357,44 @@ export function buildWorkbookKpiSummary(
     [profile?.streetAddress, profile?.city, profile?.country].filter(Boolean).join(', ') ||
     'Kampala, Uganda';
 
-  const ratios = computeFinancialRatios(data);
-  const monthlySeries = buildMonthlyPLSeries(data.sales, data.expenses, data.inventory, data.purchases);
+  const ledgerSource = fullData || data;
+  const scopedCashFilter =
+    selectedYear && /^\d{4}$/.test(selectedYear)
+      ? { year: selectedYear, asOfDate: `${selectedYear}-12-31` }
+      : undefined;
+  const ratios = computeFinancialRatios(
+    ledgerSource,
+    ledgerSource.sales,
+    data.expenses,
+    scopedCashFilter
+  );
+  const cashContext = {
+    posReceipts: ledgerSource.posReceipts,
+    posAccounts: ledgerSource.posAccounts,
+    customerCredits: ledgerSource.customerCredits,
+    startDate: scopedCashFilter ? `${scopedCashFilter.year}-01-01` : undefined,
+    endDate: scopedCashFilter ? `${scopedCashFilter.year}-12-31` : undefined,
+  };
+  const monthlySeries = buildMonthlyPLSeries(
+    ledgerSource.sales,
+    data.expenses,
+    ledgerSource.inventory,
+    ledgerSource.purchases,
+    cashContext
+  );
   const forecast = computeOLSForecast(monthlySeries, 3);
-  const pareto = computeParetoSKUs(data.inventory, data.sales, data.purchases);
-  const rfm = computeCustomerRFM(data.customers, data.sales, data.customerCredits || []);
+  const pareto = computeParetoSKUs(
+    ledgerSource.inventory,
+    ledgerSource.sales,
+    ledgerSource.purchases,
+    cashContext
+  );
+  const rfm = computeCustomerRFM(
+    data.customers,
+    ledgerSource.sales,
+    ledgerSource.customerCredits || [],
+    cashContext
+  );
   const suppliers = computeSupplierAnalytics(data.suppliers || [], data.purchases, data.inventory);
   const stockValuation = computeStockLeftValuation(
     (fullData || data).inventory,
@@ -1761,6 +1801,11 @@ export function buildWorkbookKpiSummary(
     periodLabel,
     totalRecords,
     revenue: ratios.revenue,
+    fullSalesValue: ratios.fullSalesValue,
+    saleDatePayments: ratios.saleDatePayments,
+    debtRepaymentsReceived: ratios.debtRepaymentsReceived,
+    priorYearDebtRepayments: ratios.priorYearDebtRepayments,
+    refundsOut: ratios.refundsOut,
     cogs: ratios.cogs,
     grossProfit: ratios.grossProfit,
     grossMarginPct: ratios.grossMarginPct,
@@ -1782,6 +1827,9 @@ export function buildWorkbookKpiSummary(
     collectionRatePct: ratios.collectionRatePct,
     pendingRevenue: ratios.pendingRevenue,
     overdueRevenue: ratios.overdueRevenue,
+    creditGiven: ratios.creditGiven,
+    outstandingDebts: ratios.outstandingDebts,
+    writtenOffDebts: ratios.writtenOffDebts,
     openCreditBalance: ratios.openCreditBalance,
     overdueCreditBalance,
     overdueCreditCount: overdueCredits.length,
@@ -1919,7 +1967,12 @@ export function formatKpiSummaryText(
         ]
       : []),
     'CASH, RECEIVABLES & CREDIT',
-    `- Paid Revenue: ${m(s.paidRevenue)} (${s.collectionRatePct.toFixed(1)}% collection rate)`,
+    `- Cash Revenue (Sale-Date Paid + Debt Repaid − Refunds): ${m(s.revenue)}`,
+    `- Full Sales Value (Recorded): ${m(s.fullSalesValue)} (${s.collectionRatePct.toFixed(1)}% paid on sale date)`,
+    `- Debt Repayments Received (counted as revenue on payment date): ${m(s.debtRepaymentsReceived)}`,
+    `- Credit Given (Unpaid at Sale): ${m(s.creditGiven)}`,
+    `- Outstanding Debts (Collectible): ${m(s.outstandingDebts)} (${s.overdueCreditCount} overdue: ${m(s.overdueCreditBalance)})`,
+    ...(s.writtenOffDebts > 0 ? [`- Written-Off Debts (excluded from revenue & debts): ${m(s.writtenOffDebts)}`] : []),
     `- Initial Opening Cash${s.openingCashDate ? ` (${s.openingCashDate})` : ''}: ${m(s.openingCashBalance)}`,
     ...(s.cashAtHandCapitalIn > 0
       ? [`- Capital Injections (as of ${s.cashAtHandDate || 'Latest Day'}): ${m(s.cashAtHandCapitalIn)} (${s.cashAtHandCapitalInCount} entr${s.cashAtHandCapitalInCount === 1 ? 'y' : 'ies'})`]
@@ -1927,7 +1980,6 @@ export function formatKpiSummaryText(
     `- Opening Cash for ${s.cashAtHandDate || 'Latest Day'} (${s.previousCashDate ? `carried from ${s.previousCashDate}` : 'initial balance'}): ${m(s.openingCashForDay)}`,
     `- Cash at Hand (${s.cashAtHandDate || 'Latest Day'}): ${m(s.cashAtHand)} [Opening ${m(s.openingCashForDay)} + Day Collected ${m(s.dayCashCollected)}${s.cashAtHandCapitalInOnDate > 0 ? ` (incl. ${m(s.cashAtHandCapitalInOnDate)} capital)` : ''} − Day Paid Exp ${m(s.dayPaidExpenses)} − Day Stock/PO ${m(s.dayStockOutflow)}]`,
     `- Pending Invoices: ${m(s.pendingRevenue)} | Overdue Invoices: ${m(s.overdueRevenue)}`,
-    `- Open Credit Balance: ${m(s.openCreditBalance)} (${s.overdueCreditCount} overdue: ${m(s.overdueCreditBalance)})`,
     `- Net Accounts & Till Balance: ${m(s.netCashBalance)}`,
     `- DSO: ${s.dsoDays !== null ? `${s.dsoDays.toFixed(0)} days` : 'N/A'}`,
     '',
@@ -1957,8 +2009,10 @@ export function formatKpiSummaryText(
           `- Closing Stock (${s.yearReport.periodEnd}, at cost): ${m(s.yearReport.closingStockValue)} (${s.yearReport.closingStockUnits.toLocaleString()} units)`,
           `- Opening Cash at Hand (1 Jan): ${m(s.yearReport.openingCashAtHand)} — excluded from new revenue/profit`,
           `- Closing Cash at Hand (${s.yearReport.periodEnd}): ${m(s.yearReport.closingCashAtHand)}`,
-          `- Prior-Year Debt Collected (cash only, NOT revenue): ${m(s.yearReport.priorYearDebtCollected)}`,
-          `- Unpaid Customer Debts (carried visible): ${m(s.yearReport.unpaidCustomerDebts)}`,
+          `- Prior-Year Debt Collected (INCLUDED in FY ${s.yearReport.year} revenue & proportional COGS): ${m(s.yearReport.priorYearDebtCollected)}`,
+          `- Credit Given (Unpaid on FY ${s.yearReport.year} sales): ${m(s.yearReport.creditGiven)}`,
+          `- Outstanding Customer Debts (carried visible, excl. write-offs): ${m(s.yearReport.unpaidCustomerDebts)}`,
+          ...(s.yearReport.writtenOffDebts > 0 ? [`- Written-Off Debts (excluded from revenue & debts): ${m(s.yearReport.writtenOffDebts)}`] : []),
           `- Unpaid Supplier Balances (carried visible): ${m(s.yearReport.supplierBalances)}`,
           '',
           `MONTHLY P&L (FY ${s.yearReport.year} · JAN–DEC EAT)`,
@@ -2105,8 +2159,10 @@ export function downloadKpiSummaryCsv(
           ['Year Roll-Forward', `Closing Stock (${s.yearReport.periodEnd}, at cost)`, s.yearReport.closingStockValue.toFixed(2), `${s.yearReport.closingStockUnits} units`],
           ['Year Roll-Forward', 'Opening Cash at Hand (1 Jan)', s.yearReport.openingCashAtHand.toFixed(2), 'Carried from prior 31 Dec (not new revenue/profit)'],
           ['Year Roll-Forward', `Closing Cash at Hand (${s.yearReport.periodEnd})`, s.yearReport.closingCashAtHand.toFixed(2), ''],
-          ['Year Roll-Forward', 'Prior-Year Debt Collected (Cash Only)', s.yearReport.priorYearDebtCollected.toFixed(2), 'Adds cash only, excluded from revenue'],
-          ['Year Roll-Forward', 'Unpaid Customer Debts', s.yearReport.unpaidCustomerDebts.toFixed(2), `${s.yearReport.unpaidCustomerDebtItems.length} open items`],
+          ['Year Roll-Forward', 'Prior-Year Debt Collected (Included in Revenue)', s.yearReport.priorYearDebtCollected.toFixed(2), 'Counted as revenue & proportional COGS in year received'],
+          ['Year Roll-Forward', 'Credit Given (Unpaid at Sale)', s.yearReport.creditGiven.toFixed(2), 'Unpaid portion of sales dated in this year'],
+          ['Year Roll-Forward', 'Outstanding Customer Debts', s.yearReport.unpaidCustomerDebts.toFixed(2), `${s.yearReport.unpaidCustomerDebtItems.length} collectible open items (excl. write-offs)`],
+          ['Year Roll-Forward', 'Written-Off Debts', s.yearReport.writtenOffDebts.toFixed(2), 'Excluded from revenue and outstanding debts'],
           ['Year Roll-Forward', 'Unpaid Supplier Balances', s.yearReport.supplierBalances.toFixed(2), `${s.yearReport.supplierBalanceItems.length} ordered POs`],
           ...s.yearReport.months.map((row) => [
             `FY ${s.yearReport!.year} Monthly P&L`,

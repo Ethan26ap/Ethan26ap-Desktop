@@ -1,4 +1,10 @@
 import {
+  buildCashRevenueLedger,
+  isCreditWrittenOff,
+  isSaleVoidedOrRefunded,
+  isSaleWrittenOff,
+} from './cashRevenue';
+import {
   buildCostLookup,
   buildItemStockSalesSummary,
   calculateSaleCOGS,
@@ -19,7 +25,8 @@ export type AiTeamAssistantId =
   | 'stock'
   | 'debt'
   | 'expenses'
-  | 'sales';
+  | 'sales'
+  | 'marketing';
 
 export type AiTeamSeverity = 'critical' | 'warning' | 'info' | 'ok';
 
@@ -191,6 +198,8 @@ export interface DebtCollectorReport extends AiTeamAssistantBase {
   debtors: DebtorFollowUpRow[];
   totalOpenDebt: number;
   totalOverdueDebt: number;
+  creditGiven: number;
+  writtenOffDebts: number;
   overdueCount: number;
   missingPhoneCount: number;
   missingDueDateCount: number;
@@ -458,8 +467,10 @@ function buildProfitAnalyst(
   }
 
   let salesMissingCostCount = 0;
+  const cashLedger = buildCashRevenueLedger(data);
 
   for (const s of data.sales) {
+    if (isSaleVoidedOrRefunded(s, data.posReceipts || [])) continue;
     const rawName = (s.itemDescription || '').trim();
     if (!rawName) continue;
     const lower = rawName.toLowerCase();
@@ -485,10 +496,14 @@ function buildProfitAnalyst(
       buckets.set(key, bucket);
     }
 
-    const qty = Math.max(0, Number(s.quantity) || 0);
-    const rev = Number(s.total) || 0;
-    bucket.qtySold += qty;
-    bucket.revenue += rev;
+    const bd = cashLedger.saleBreakdownById.get(s.id);
+    const fullQty = Math.max(0, Number(s.quantity) || 0);
+    const fullRev = Number(s.total) || 0;
+    const paidRatio = fullRev > 0 && bd ? bd.totalRecognizedRevenue / fullRev : 0;
+    const rev = bd ? bd.totalRecognizedRevenue : 0;
+    const qtyPaid = fullQty * paidRatio;
+    bucket.qtySold += qtyPaid;
+    bucket.revenue = round2(bucket.revenue + rev);
 
     const explicitCostOk =
       (typeof s.costOfSales === 'number' && Number.isFinite(s.costOfSales) && s.costOfSales > 0) ||
@@ -503,23 +518,27 @@ function buildProfitAnalyst(
       continue;
     }
 
-    const cogs = calculateSaleCOGS(s, data.inventory, data.purchases, costLookup);
-    if (cogs <= 0) {
+    const fullCogs = calculateSaleCOGS(s, data.inventory, data.purchases, costLookup);
+    if (fullCogs <= 0) {
       bucket.hasMissingCostSale = true;
       salesMissingCostCount += 1;
       continue;
     }
 
-    bucket.knownCogsSum += cogs;
-    bucket.knownCostQty += qty;
+    const cogs = bd ? bd.totalRecognizedCogs : 0;
+    bucket.knownCogsSum = round2(bucket.knownCogsSum + cogs);
+    bucket.knownCostQty += qtyPaid;
 
-    if (rev < cogs) {
-      bucket.belowCostLoss += cogs - rev;
-    } else if (qty > 0 && marginDivisor > 0) {
-      const landedTotal = cogs + qty * getExtraPerUnit(key);
-      const requiredRev = landedTotal / marginDivisor;
-      if (rev < requiredRev) {
-        bucket.belowTargetGap += requiredRev - rev;
+    // Evaluate below-cost / below-target risk against the proportional collected portion
+    if (rev > 0 && cogs > 0) {
+      if (rev < cogs) {
+        bucket.belowCostLoss += cogs - rev;
+      } else if (qtyPaid > 0 && marginDivisor > 0) {
+        const landedTotal = cogs + qtyPaid * getExtraPerUnit(key);
+        const requiredRev = landedTotal / marginDivisor;
+        if (rev < requiredRev) {
+          bucket.belowTargetGap += requiredRev - rev;
+        }
       }
     }
   }
@@ -1074,7 +1093,12 @@ function buildDebtCollector(
   let missingPhoneCount = 0;
   let missingDueDateCount = 0;
 
+  const cashLedger = buildCashRevenueLedger(data);
+  const creditGiven = cashLedger.totalCreditGiven;
+  const writtenOffDebts = cashLedger.totalWrittenOffDebts;
+
   for (const cr of data.customerCredits || []) {
+    if (isCreditWrittenOff(cr)) continue;
     const bal = round2(Math.max(0, Number(cr.balance) || 0));
     if (bal <= 0.01) continue;
     const recNo = (cr.receiptNo || '').trim().toUpperCase();
@@ -1138,15 +1162,15 @@ function buildDebtCollector(
   }
 
   for (const s of data.sales) {
+    if (isSaleVoidedOrRefunded(s, data.posReceipts || [])) continue;
+    if (isSaleWrittenOff(s)) continue;
     if (s.status !== 'Pending' && s.status !== 'Overdue') continue;
     if (linkedSaleIds.has(s.id)) continue;
     const noteReceiptMatch = (s.notes || '').match(/POS Receipt\s+([A-Za-z0-9-]+)/i);
     if (noteReceiptMatch?.[1] && linkedReceipts.has(noteReceiptMatch[1].toUpperCase())) continue;
 
-    const total = Number(s.total) || 0;
-    const paid = typeof s.amountPaid === 'number' && Number.isFinite(s.amountPaid) ? Math.max(0, s.amountPaid) : 0;
-    const explicitBal = typeof s.balanceDue === 'number' && Number.isFinite(s.balanceDue) ? Math.max(0, s.balanceDue) : Math.max(0, total - paid);
-    const bal = round2(explicitBal);
+    const bd = cashLedger.saleBreakdownById.get(s.id);
+    const bal = bd ? round2(bd.outstandingBalance) : round2(Math.max(0, Number(s.balanceDue ?? s.total) || 0));
     if (bal <= 0.01) continue;
 
     missingDueDateCount += 1;
@@ -1267,6 +1291,8 @@ function buildDebtCollector(
     debtors: ranked,
     totalOpenDebt,
     totalOverdueDebt,
+    creditGiven,
+    writtenOffDebts,
     overdueCount: overdueRows.length,
     missingPhoneCount,
     missingDueDateCount,
@@ -1478,12 +1504,13 @@ function buildSalesManager(
   refMs: number
 ): SalesManagerReport {
   const businessName = data.profile?.businessName?.trim() || 'our store';
-  const costLookup = buildCostLookup(data.inventory, data.purchases);
-  const totalSalesRevenue = round2(data.sales.reduce((s, r) => s + (Number(r.total) || 0), 0));
+  const cashLedger = buildCashRevenueLedger(data);
+  const totalSalesRevenue = cashLedger.totalCashRevenue;
 
-  // Best products by revenue & profit
+  // Best products by cash-basis revenue & proportional profit
   const productMap = new Map<string, { name: string; qty: number; rev: number; cogs: number; missingCost: boolean }>();
   for (const s of data.sales) {
+    if (isSaleVoidedOrRefunded(s, data.posReceipts || [])) continue;
     const name = (s.itemDescription || '').trim();
     if (!name) continue;
     const key = name.toLowerCase();
@@ -1492,12 +1519,16 @@ function buildSalesManager(
       entry = { name, qty: 0, rev: 0, cogs: 0, missingCost: false };
       productMap.set(key, entry);
     }
-    entry.qty += Number(s.quantity) || 0;
-    entry.rev += Number(s.total) || 0;
-    const cogs = calculateSaleCOGS(s, data.inventory, data.purchases, costLookup);
-    if (cogs > 0) {
-      entry.cogs += cogs;
-    } else {
+    const bd = cashLedger.saleBreakdownById.get(s.id);
+    const fullRev = Number(s.total) || 0;
+    const fullQty = Number(s.quantity) || 0;
+    const paidRatio = fullRev > 0 && bd ? bd.totalRecognizedRevenue / fullRev : 0;
+    entry.qty += fullQty * paidRatio;
+    entry.rev = round2(entry.rev + (bd ? bd.totalRecognizedRevenue : 0));
+    const fullCogs = bd ? bd.fullCogs : 0;
+    if (fullCogs > 0) {
+      entry.cogs = round2(entry.cogs + (bd ? bd.totalRecognizedCogs : 0));
+    } else if (fullRev > 0) {
       entry.missingCost = true;
     }
   }
@@ -1543,6 +1574,7 @@ function buildSalesManager(
   }
 
   for (const s of data.sales) {
+    if (isSaleVoidedOrRefunded(s, data.posReceipts || [])) continue;
     const rawName = (s.customerName || '').trim();
     if (!rawName || rawName.toLowerCase() === 'walk-in customer') continue;
     const key = rawName.toLowerCase();
@@ -1560,7 +1592,8 @@ function buildSalesManager(
       custMap.set(key, entry);
     }
     entry.orderCount += 1;
-    entry.totalSpent += Number(s.total) || 0;
+    const bd = cashLedger.saleBreakdownById.get(s.id);
+    entry.totalSpent = round2(entry.totalSpent + (bd ? bd.totalRecognizedRevenue : 0));
     const ms = parseDateMs(s.date);
     if (ms !== null && (entry.lastMs === null || ms >= entry.lastMs)) {
       entry.lastMs = ms;

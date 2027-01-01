@@ -398,16 +398,16 @@ async function resolveWorkspaceExists(
   hasExistingProfile: boolean,
   forceServerCheck = false
 ): Promise<boolean> {
+  if (hasExistingProfile) return true;
   if (forceServerCheck && isBrowserOnline()) {
     try {
-      const wsSnap = await getDocFromServer(workspaceRef(ownerId));
-      return wsSnap.exists();
+      const wsSnap = await getDocOfflineSafe(workspaceRef(ownerId), true);
+      if (wsSnap) return wsSnap.exists();
     } catch {
-      // Fall back to cache-safe read if server check is unreachable
+      return false;
     }
   }
-  if (hasExistingProfile && !forceServerCheck) return true;
-  const wsSnap = await getDocOfflineSafe(workspaceRef(ownerId));
+  const wsSnap = await getDocOfflineSafe(workspaceRef(ownerId), true);
   return Boolean(wsSnap?.exists());
 }
 
@@ -869,6 +869,10 @@ export async function upsertCustomer(
     segment: input.segment,
     status: input.status,
     notes: clipStr(input.notes || '', LIMITS.notes),
+    ...(input.marketingSource !== undefined ? { marketingSource: clipStr(input.marketingSource || '', 80) } : {}),
+    ...(typeof input.marketingOptIn === 'boolean' ? { marketingOptIn: input.marketingOptIn } : {}),
+    ...(input.marketingOptInDate !== undefined ? { marketingOptInDate: clipStr(input.marketingOptInDate || '', 20) } : {}),
+    ...(input.marketingOptOutDate !== undefined ? { marketingOptOutDate: clipStr(input.marketingOptOutDate || '', 20) } : {}),
   };
 
   try {
@@ -1641,6 +1645,10 @@ export async function updateCustomerAndSyncLinks(
     segment: input.segment,
     status: input.status,
     notes: clipStr(input.notes || '', LIMITS.notes),
+    ...(input.marketingSource !== undefined ? { marketingSource: clipStr(input.marketingSource || '', 80) } : {}),
+    ...(typeof input.marketingOptIn === 'boolean' ? { marketingOptIn: input.marketingOptIn } : {}),
+    ...(input.marketingOptInDate !== undefined ? { marketingOptInDate: clipStr(input.marketingOptInDate || '', 20) } : {}),
+    ...(input.marketingOptOutDate !== undefined ? { marketingOptOutDate: clipStr(input.marketingOptOutDate || '', 20) } : {}),
   };
 
   try {
@@ -2268,11 +2276,14 @@ export async function runLedgerAutomation(
     }
 
     if (baseAppliedCount > 0 || needsWorkspaceCheck) {
+      let addedWorkspace = false;
       if (needsWorkspaceCheck) {
-        const workspaceExists = await resolveWorkspaceExists(ownerId, hasExistingProfile, true);
-        attachDefaultWorkspaceInBatch(batch, ownerId, workspaceExists);
+        const workspaceExists = await resolveWorkspaceExists(ownerId, hasExistingProfile);
+        addedWorkspace = Boolean(attachDefaultWorkspaceInBatch(batch, ownerId, workspaceExists));
       }
-      await commitWrite(batch.commit(), 'ledger automation', { waitForServer: true });
+      if (baseAppliedCount > 0 || addedWorkspace) {
+        await commitWrite(batch.commit(), 'ledger automation');
+      }
     }
 
     let totalApplied = baseAppliedCount;
@@ -2319,15 +2330,11 @@ export async function runLedgerAutomation(
         };
 
         let resolvedAction: 'create' | 'update' = upd.action;
-        if (resolvedAction === 'create') {
-          try {
-            const existingSnap = await getDocOfflineSafe(expRef);
-            if (existingSnap && existingSnap.exists()) {
-              resolvedAction = 'update';
-            }
-          } catch {
-            // Fall through and let set->update fallback handle any collision
-          }
+        if (
+          resolvedAction === 'create' &&
+          currentData.expenses.some((e) => e.id === upd.id)
+        ) {
+          resolvedAction = 'update';
         }
         if (resolvedAction === 'create') needsSalaryWsCheck = true;
         salaryOps.push({
@@ -2340,98 +2347,70 @@ export async function runLedgerAutomation(
       }
 
       if (salaryOps.length > 0) {
-        let createdCount = 0;
-        let updatedCount = 0;
-        try {
-          const salaryBatch = writeBatch(db);
-          if (needsSalaryWsCheck) {
-            const workspaceExists = await resolveWorkspaceExists(ownerId, hasExistingProfile, true);
-            attachDefaultWorkspaceInBatch(salaryBatch, ownerId, workspaceExists);
-          }
-          for (const op of salaryOps) {
-            if (op.action === 'create') {
-              salaryBatch.set(op.ref, {
-                ownerId,
-                ...op.sanitizedPayload,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-            } else {
-              salaryBatch.update(op.ref, {
-                ...op.sanitizedPayload,
-                updatedAt: serverTimestamp(),
-              });
-            }
-          }
-          await commitWrite(salaryBatch.commit(), 'cashier salary sync', { waitForServer: true });
-          for (const op of salaryOps) {
-            if (op.action === 'create') createdCount += 1;
-            else updatedCount += 1;
-          }
-        } catch (salaryErr) {
-          if (!isPermissionDeniedError(salaryErr)) throw salaryErr;
-          // Ensure workspace exists if creating any salary doc, then isolate per doc.
-          if (needsSalaryWsCheck) {
-            try {
-              const wsExists = await resolveWorkspaceExists(ownerId, hasExistingProfile, true);
-              if (!wsExists) {
-                const wsBatch = writeBatch(db);
-                attachDefaultWorkspaceInBatch(wsBatch, ownerId, false);
-                await commitWrite(wsBatch.commit(), 'business profile', { waitForServer: true });
-              }
-            } catch {
-              // Continue with per-op attempts
-            }
-          }
-          for (const op of salaryOps) {
-            try {
-              if (op.action === 'create') {
-                try {
-                  await commitWrite(
-                    setDoc(op.ref, {
-                      ownerId,
-                      ...op.sanitizedPayload,
-                      createdAt: serverTimestamp(),
-                      updatedAt: serverTimestamp(),
-                    }),
-                    'cashier salary sync',
-                    { waitForServer: true }
-                  );
-                  createdCount += 1;
-                } catch (setErr) {
-                  if (!isPermissionDeniedError(setErr)) throw setErr;
-                  // Doc likely already exists on server: retry as update without createdAt.
-                  await commitWrite(
-                    updateDoc(op.ref, {
-                      ...op.sanitizedPayload,
-                      updatedAt: serverTimestamp(),
-                    }),
-                    'cashier salary sync',
-                    { waitForServer: true }
-                  );
-                  updatedCount += 1;
-                }
-              } else {
-                await commitWrite(
-                  updateDoc(op.ref, {
-                    ...op.sanitizedPayload,
-                    updatedAt: serverTimestamp(),
-                  }),
-                  'cashier salary sync',
-                  { waitForServer: true }
-                );
-                updatedCount += 1;
-              }
-            } catch (docErr) {
-              if (isPermissionDeniedError(docErr)) {
-                console.warn(`[auto-sync] Skipped ${op.path} due to Firestore rules:`, docErr);
-                skippedPaths.push(op.path);
-              } else {
-                throw docErr;
-              }
-            }
+        const createdCount = salaryOps.filter((op) => op.action === 'create').length;
+        const updatedCount = salaryOps.length - createdCount;
+        const salaryBatch = writeBatch(db);
+        if (needsSalaryWsCheck) {
+          const workspaceExists = await resolveWorkspaceExists(ownerId, hasExistingProfile);
+          attachDefaultWorkspaceInBatch(salaryBatch, ownerId, workspaceExists);
+        }
+        for (const op of salaryOps) {
+          if (op.action === 'create') {
+            salaryBatch.set(op.ref, {
+              ownerId,
+              ...op.sanitizedPayload,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            salaryBatch.update(op.ref, {
+              ...op.sanitizedPayload,
+              updatedAt: serverTimestamp(),
+            });
           }
         }
+        await commitWrite(salaryBatch.commit(), 'cashier salary sync', {
+          onBackgroundError: (salaryErr) => {
+            if (!isPermissionDeniedError(salaryErr)) {
+              console.error('[auto-sync] Cashier salary batch failed:', salaryErr);
+              return;
+            }
+            // Retry per doc in the background so existing docs update cleanly without createdAt immutability errors
+            void (async () => {
+              for (const op of salaryOps) {
+                try {
+                  if (op.action === 'create') {
+                    try {
+                      await setDoc(op.ref, {
+                        ownerId,
+                        ...op.sanitizedPayload,
+                        createdAt: serverTimestamp(),
+                        updatedAt: serverTimestamp(),
+                      });
+                    } catch (setErr) {
+                      if (!isPermissionDeniedError(setErr)) throw setErr;
+                      await updateDoc(op.ref, {
+                        ...op.sanitizedPayload,
+                        updatedAt: serverTimestamp(),
+                      });
+                    }
+                  } else {
+                    await updateDoc(op.ref, {
+                      ...op.sanitizedPayload,
+                      updatedAt: serverTimestamp(),
+                    });
+                  }
+                } catch (docErr) {
+                  if (isPermissionDeniedError(docErr)) {
+                    console.warn(`[auto-sync] Skipped ${op.path} due to Firestore rules:`, docErr);
+                  } else {
+                    console.error(`[auto-sync] Failed ${op.path}:`, docErr);
+                  }
+                }
+              }
+            })();
+          },
+        });
 
         const totalSalaryOps = createdCount + updatedCount;
         if (totalSalaryOps > 0) {
@@ -2585,33 +2564,33 @@ export async function runLedgerAutomation(
       const CHUNK = 400;
       for (let i = 0; i < chronoOps.length; i += CHUNK) {
         const slice = chronoOps.slice(i, i + CHUNK);
-        try {
-          const chunkBatch = writeBatch(db);
-          for (const op of slice) {
-            chunkBatch.update(op.ref, op.data);
-          }
-          await commitWrite(chunkBatch.commit(), 'reference numbering', { waitForServer: true });
-          for (const op of slice) recordApplied(op.sheet);
-        } catch (chunkErr) {
-          if (!isPermissionDeniedError(chunkErr)) throw chunkErr;
-          // One legacy document in the batch may fail strict rules validation.
-          // Commit each document individually so all valid records stay synced.
-          for (const op of slice) {
-            try {
-              await commitWrite(updateDoc(op.ref, op.data), 'reference numbering', {
-                waitForServer: true,
-              });
-              recordApplied(op.sheet);
-            } catch (docErr) {
-              if (isPermissionDeniedError(docErr)) {
-                console.warn(`[auto-sync] Skipped ${op.path} due to Firestore rules:`, docErr);
-                skippedPaths.push(op.path);
-              } else {
-                throw docErr;
-              }
-            }
-          }
+        const chunkBatch = writeBatch(db);
+        for (const op of slice) {
+          chunkBatch.update(op.ref, op.data);
         }
+        await commitWrite(chunkBatch.commit(), 'reference numbering', {
+          onBackgroundError: (chunkErr) => {
+            if (!isPermissionDeniedError(chunkErr)) {
+              console.error('[auto-sync] Reference numbering batch failed:', chunkErr);
+              return;
+            }
+            // One legacy doc may fail strict rules validation; isolate per doc in the background.
+            void (async () => {
+              for (const op of slice) {
+                try {
+                  await updateDoc(op.ref, op.data);
+                } catch (docErr) {
+                  if (isPermissionDeniedError(docErr)) {
+                    console.warn(`[auto-sync] Skipped ${op.path} due to Firestore rules:`, docErr);
+                  } else {
+                    console.error(`[auto-sync] Failed ${op.path}:`, docErr);
+                  }
+                }
+              }
+            })();
+          },
+        });
+        for (const op of slice) recordApplied(op.sheet);
       }
 
       let chronoApplied = 0;

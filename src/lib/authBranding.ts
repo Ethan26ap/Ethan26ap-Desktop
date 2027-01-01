@@ -13,7 +13,7 @@ export const BRAND_LOGO_SRC = '/src/assets/images/ethan_maize_logo_1798469788027
 export const DEFAULT_BUSINESS_NAME = 'Ethan Grain & Produce Store';
 export const DEFAULT_LOCATION = 'Kisenyi Market, Kampala, Uganda';
 export const DEFAULT_PHONE = '0700 000 000';
-export const DEFAULT_TAGLINE = 'Grain & Produce Retail Management System';
+export const DEFAULT_TAGLINE = 'UG Online Produce Store';
 export const DEFAULT_WELCOME_MESSAGE =
   'Please enter your username and password to access the shop workbook and Excel sheets.';
 
