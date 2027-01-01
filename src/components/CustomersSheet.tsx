@@ -9,10 +9,10 @@ import type {
   CustomerStatus,
   SaleRecord,
 } from '../types/workbook';
+import { AddableSelect } from './AddableSelect';
 import {
   FormField,
   inputClass,
-  selectClass,
   SheetHeader,
   StatusText,
   textareaClass,
@@ -252,30 +252,28 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
                 />
               </FormField>
               <FormField label="Segment" required>
-                <select
+                <AddableSelect
                   value={segment}
-                  onChange={(e) => setSegment(e.target.value as CustomerSegment)}
-                  className={selectClass}
-                >
-                  {CUSTOMER_SEGMENTS.map((seg) => (
-                    <option key={seg} value={seg}>
-                      {seg}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setSegment(val as CustomerSegment)}
+                  options={CUSTOMER_SEGMENTS}
+                  listKey="customer_segments"
+                  addPlaceholder="New customer segment..."
+                  addTitle="Add new segment"
+                  maxLength={40}
+                  required
+                />
               </FormField>
               <FormField label="Status" required>
-                <select
+                <AddableSelect
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as CustomerStatus)}
-                  className={selectClass}
-                >
-                  {CUSTOMER_STATUSES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setStatus(val as CustomerStatus)}
+                  options={CUSTOMER_STATUSES}
+                  listKey="customer_statuses"
+                  addPlaceholder="New status..."
+                  addTitle="Add new customer status"
+                  maxLength={40}
+                  required
+                />
               </FormField>
 
               <FormField label="Notes (optional)" className="sm:col-span-2 lg:col-span-4">

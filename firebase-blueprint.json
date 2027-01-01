@@ -55,6 +55,8 @@
         "subtotal": { "type": "number" },
         "taxAmount": { "type": "number" },
         "total": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "balanceDue": { "type": "number" },
         "paymentMethod": { "type": "string", "enum": ["Bank Transfer", "Card", "Cash", "Mobile Money", "Check"] },
         "status": { "type": "string", "enum": ["Paid", "Pending", "Overdue"] },
         "notes": { "type": "string", "maxLength": 300 },
@@ -228,6 +230,7 @@
         "saleId": { "type": "string", "maxLength": 128 },
         "saleIds": { "type": "array", "description": "IDs of all SaleRecord rows created by this POS checkout." },
         "inventoryDeducted": { "type": "boolean" },
+        "balanceDue": { "type": "number" },
         "status": { "type": "string", "enum": ["Completed", "Pending", "Refunded", "Voided"] },
         "stockRestored": { "type": "boolean" },
         "stockRestoredAt": { "type": "string", "maxLength": 20 },
@@ -312,6 +315,8 @@
         "customerPhone": { "type": "string", "maxLength": 40 },
         "receiptId": { "type": "string", "maxLength": 128 },
         "receiptNo": { "type": "string", "maxLength": 40 },
+        "saleId": { "type": "string", "maxLength": 128 },
+        "saleIds": { "type": "array", "maxItems": 200 },
         "itemsSummary": { "type": "string", "maxLength": 500 },
         "originalAmount": { "type": "number" },
         "paidAmount": { "type": "number" },
@@ -372,6 +377,38 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "memberEmail", "posUserId", "role", "status", "createdAt", "updatedAt"]
+    },
+    "YearCloseRecord": {
+      "title": "YearCloseRecord",
+      "description": "Idempotent financial year close snapshot (1 January – 31 December, East Africa Time) preserving carried-forward stock and cash without overwriting past transactions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "year": { "type": "number" },
+        "periodStart": { "type": "string", "maxLength": 20 },
+        "periodEnd": { "type": "string", "maxLength": 20 },
+        "timezone": { "type": "string", "enum": ["Africa/Kampala"] },
+        "status": { "type": "string", "enum": ["Closed", "Reconciled"] },
+        "revision": { "type": "number" },
+        "revenue": { "type": "number" },
+        "cogs": { "type": "number" },
+        "grossProfit": { "type": "number" },
+        "expenses": { "type": "number" },
+        "netProfit": { "type": "number" },
+        "openingStockValue": { "type": "number" },
+        "closingStockValue": { "type": "number" },
+        "openingCashAtHand": { "type": "number" },
+        "closingCashAtHand": { "type": "number" },
+        "unpaidCustomerDebts": { "type": "number" },
+        "supplierBalances": { "type": "number" },
+        "priorYearDebtCollected": { "type": "number" },
+        "closingStockItems": { "type": "array", "maxItems": 500 },
+        "contentHash": { "type": "string", "maxLength": 64 },
+        "closedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "year", "periodStart", "periodEnd", "timezone", "status", "revision", "revenue", "cogs", "grossProfit", "expenses", "netProfit", "openingStockValue", "closingStockValue", "openingCashAtHand", "closingCashAtHand", "unpaidCustomerDebts", "supplierBalances", "priorYearDebtCollected", "closingStockItems", "contentHash", "closedAtIso", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -434,6 +471,10 @@
     "/workspaces/{ownerId}/online_orders/{orderId}": {
       "schema": { "$ref": "#/entities/OnlineOrderRecord" },
       "description": "Owner-private online customer orders and queries received via WhatsApp, Email, TikTok, or Web Form."
+    },
+    "/workspaces/{ownerId}/year_closes/{yearId}": {
+      "schema": { "$ref": "#/entities/YearCloseRecord" },
+      "description": "Idempotent annual financial year close snapshots (deterministic doc ID = 4-digit year, EAT) reconciled automatically if prior-year records change."
     }
   }
 }

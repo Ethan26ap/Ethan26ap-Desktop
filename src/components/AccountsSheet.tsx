@@ -19,6 +19,7 @@ import type {
   PosAccountEntryType,
   PosAccountType,
 } from '../types/workbook';
+import { AddableSelect } from './AddableSelect';
 import { FormField, inputClass, selectClass } from './FormPrimitives';
 
 interface AccountsSheetProps {
@@ -242,46 +243,40 @@ export const AccountsSheet: React.FC<AccountsSheetProps> = ({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           <FormField label="Entry Type">
-            <select
+            <AddableSelect
               value={entryType}
-              onChange={(e) => handleTypeChange(e.target.value as PosAccountEntryType)}
-              className={selectClass}
-            >
-              {ENTRY_TYPES.map((t) => (
-                <option key={t.value} value={t.value}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => handleTypeChange(val as PosAccountEntryType)}
+              options={ENTRY_TYPES.map((t) => ({ value: t.value, label: t.label }))}
+              listKey="pos_entry_types"
+              addPlaceholder="New entry type..."
+              addTitle="Add new entry type"
+              maxLength={60}
+            />
           </FormField>
 
           <FormField label={entryType === 'Transfer' ? 'From Account' : 'Account'}>
-            <select
+            <AddableSelect
               value={account}
-              onChange={(e) => setAccount(e.target.value as PosAccountType)}
-              className={selectClass}
-            >
-              {POS_ACCOUNTS.map((a) => (
-                <option key={a.name} value={a.name}>
-                  {a.emoji} {a.name}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setAccount(val as PosAccountType)}
+              options={POS_ACCOUNTS.map((a) => ({ value: a.name, label: `${a.emoji} ${a.name}` }))}
+              listKey="pos_accounts"
+              addPlaceholder="New account / wallet..."
+              addTitle="Add new account"
+              maxLength={60}
+            />
           </FormField>
 
           {entryType === 'Transfer' ? (
             <FormField label="To Account">
-              <select
+              <AddableSelect
                 value={counterAccount}
-                onChange={(e) => setCounterAccount(e.target.value as PosAccountType)}
-                className={selectClass}
-              >
-                {POS_ACCOUNTS.map((a) => (
-                  <option key={a.name} value={a.name}>
-                    {a.emoji} {a.name}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setCounterAccount(val as PosAccountType)}
+                options={POS_ACCOUNTS.map((a) => ({ value: a.name, label: `${a.emoji} ${a.name}` }))}
+                listKey="pos_accounts"
+                addPlaceholder="New account / wallet..."
+                addTitle="Add new account"
+                maxLength={60}
+              />
             </FormField>
           ) : (
             <FormField label="Direction">

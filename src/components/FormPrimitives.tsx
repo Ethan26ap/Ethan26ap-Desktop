@@ -9,7 +9,7 @@ interface FieldProps {
 }
 
 export const FormField: React.FC<FieldProps> = ({ label, required, hint, children, className = '' }) => (
-  <label className={`block space-y-1.5 ${className}`}>
+  <div className={`block space-y-1.5 ${className}`}>
     <div className="flex items-center justify-between gap-2">
       <span className="text-xs font-medium text-[#4A2511]">
         {label}
@@ -18,7 +18,7 @@ export const FormField: React.FC<FieldProps> = ({ label, required, hint, childre
       {hint && <span className="text-[11px] text-[#633A1E]">{hint}</span>}
     </div>
     {children}
-  </label>
+  </div>
 );
 
 export const inputClass =

@@ -29,10 +29,10 @@ import type {
   PosUser,
   StaffRecord,
 } from '../types/workbook';
+import { AddableSelect } from './AddableSelect';
 import {
   FormField,
   inputClass,
-  selectClass,
   SheetHeader,
   StatusText,
   textareaClass,
@@ -272,17 +272,16 @@ export const ExpensesSheet: React.FC<ExpensesSheetProps> = ({
                 />
               </FormField>
               <FormField label="Category" required>
-                <select
+                <AddableSelect
                   value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  className={selectClass}
-                >
-                  {EXPENSE_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setCategory}
+                  options={EXPENSE_CATEGORIES}
+                  listKey="expense_categories"
+                  addPlaceholder="New expense category..."
+                  addTitle="Add new expense category"
+                  maxLength={LIMITS.category}
+                  required
+                />
               </FormField>
 
               <FormField label="Description" required className="sm:col-span-2">
@@ -309,31 +308,29 @@ export const ExpensesSheet: React.FC<ExpensesSheetProps> = ({
                 />
               </FormField>
               <FormField label="Payment Method" required>
-                <select
+                <AddableSelect
                   value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value as ExpensePaymentMethod)}
-                  className={selectClass}
-                >
-                  {EXPENSE_PAYMENT_METHODS.map((pm) => (
-                    <option key={pm} value={pm}>
-                      {pm}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setPaymentMethod(val as ExpensePaymentMethod)}
+                  options={EXPENSE_PAYMENT_METHODS}
+                  listKey="expense_payment_methods"
+                  addPlaceholder="New payment method..."
+                  addTitle="Add new payment method"
+                  maxLength={40}
+                  required
+                />
               </FormField>
 
               <FormField label="Status" required>
-                <select
+                <AddableSelect
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as ExpenseStatus)}
-                  className={selectClass}
-                >
-                  {EXPENSE_STATUSES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setStatus(val as ExpenseStatus)}
+                  options={EXPENSE_STATUSES}
+                  listKey="expense_statuses"
+                  addPlaceholder="New status..."
+                  addTitle="Add new expense status"
+                  maxLength={40}
+                  required
+                />
               </FormField>
               <FormField label="Notes / Receipt Ref" className="sm:col-span-2 lg:col-span-3">
                 <textarea

@@ -42,7 +42,16 @@ import {
   sortInventoryBySku,
   sortSalesByInvoice,
 } from './formatters';
-import { clampNum, clipStr, deriveInventoryStatus, LIMITS, makeSafeId, round2, todayISO } from './validation';
+import {
+  clampNum,
+  clipStr,
+  deriveInventoryStatus,
+  LIMITS,
+  makeSafeId,
+  resolveSalePaymentBreakdown,
+  round2,
+  todayISO,
+} from './validation';
 import type {
   BusinessProfile,
   CustomerCreditRecord,
@@ -58,6 +67,7 @@ import type {
   StaffRecord,
   SupplierRecord,
   WorkbookData,
+  YearCloseRecord,
 } from '../types/workbook';
 
 function workspaceRef(ownerId: string) {
@@ -79,6 +89,7 @@ function sheetCollection(
     | 'pos_users'
     | 'customer_credits'
     | 'online_orders'
+    | 'year_closes'
 ) {
   return collection(db, 'workspaces', ownerId, name);
 }
@@ -203,6 +214,15 @@ export async function loadWorkbook(ownerId: string): Promise<WorkbookData> {
       posUsers,
       customerCredits,
       onlineOrders,
+      yearCloses: await getDocs(
+        query(sheetCollection(ownerId, 'year_closes'), where('ownerId', '==', ownerId), limit(100))
+      )
+        .then((snap) =>
+          snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<YearCloseRecord, 'id'>) }))
+            .sort((a, b) => (b.year || 0) - (a.year || 0))
+        )
+        .catch(() => [] as YearCloseRecord[]),
     };
   };
 
@@ -414,8 +434,17 @@ export async function upsertSale(
   ownerId: string,
   hasExistingProfile: boolean,
   input: Omit<SaleRecord, 'id' | 'ownerId' | 'subtotal' | 'taxAmount' | 'total' | 'createdAt' | 'updatedAt'>,
-  editId?: string
-): Promise<{ record: SaleRecord; createdProfile: BusinessProfile | null }> {
+  editId?: string,
+  creditSync?: {
+    existingCredits?: CustomerCreditRecord[];
+    customerPhone?: string;
+    dueDate?: string;
+  }
+): Promise<{
+  record: SaleRecord;
+  createdProfile: BusinessProfile | null;
+  syncedCredit: CustomerCreditRecord | null;
+}> {
   const id = editId || makeSafeId('sale');
   const path = `workspaces/${ownerId}/sales/${id}`;
   const quantity = clampNum(input.quantity, 0, 100000000);
@@ -424,6 +453,18 @@ export async function upsertSale(
   const subtotal = round2(clampNum(quantity * unitPrice, 0, 1000000000));
   const taxAmount = round2(clampNum(subtotal * (taxRate / 100), 0, 1000000000));
   const total = round2(clampNum(subtotal + taxAmount, 0, 1000000000));
+  const { amountPaid, balanceDue } = resolveSalePaymentBreakdown(total, {
+    balanceDue: input.balanceDue,
+    amountPaid: input.amountPaid,
+    status: input.status,
+  });
+  const effectiveStatus: SaleRecord['status'] =
+    balanceDue > 0.01
+      ? input.status === 'Overdue'
+        ? 'Overdue'
+        : 'Pending'
+      : 'Paid';
+
   const hasExplicitUnitCost =
     typeof input.unitCost === 'number' && Number.isFinite(input.unitCost) && input.unitCost >= 0;
   const hasExplicitCostOfSales =
@@ -451,26 +492,118 @@ export async function upsertSale(
     subtotal,
     taxAmount,
     total,
+    amountPaid,
+    balanceDue,
     paymentMethod: input.paymentMethod,
-    status: input.status,
+    status: effectiveStatus,
     notes: clipStr(input.notes || '', LIMITS.notes),
   };
 
-  const { unitCost: _omitUnitCost, costOfSales: _omitCostOfSales, ...corePayload } = payload;
+  const {
+    unitCost: _omitUnitCost,
+    costOfSales: _omitCostOfSales,
+    amountPaid: _omitPaid,
+    balanceDue: _omitBalance,
+    ...corePayload
+  } = payload;
   void _omitUnitCost;
   void _omitCostOfSales;
+  void _omitPaid;
+  void _omitBalance;
+
+  // Match any existing Credit & Debtors entry linked to this sale (avoiding duplicate entries)
+  const invUpper = payload.invoiceNo.trim().toUpperCase();
+  const existingCredit = (creditSync?.existingCredits || []).find(
+    (c) =>
+      c.saleId === id ||
+      (c.saleIds || []).includes(id) ||
+      c.receiptId === id ||
+      (invUpper && (c.receiptNo || '').trim().toUpperCase() === invUpper && (c.saleIds || []).length <= 1)
+  );
+  const isMultiLineCredit = Boolean(existingCredit && (existingCredit.saleIds || []).length > 1);
+  const shouldCreateCredit = balanceDue > 0.01 && !existingCredit;
+  const shouldUpdateCredit = Boolean(existingCredit) && !isMultiLineCredit;
+
+  const defaultDueObj = new Date(`${payload.date}T12:00:00Z`);
+  if (!Number.isNaN(defaultDueObj.getTime())) {
+    defaultDueObj.setUTCDate(defaultDueObj.getUTCDate() + 14);
+  }
+  const fallbackDue = Number.isNaN(defaultDueObj.getTime())
+    ? todayISO()
+    : defaultDueObj.toISOString().slice(0, 10);
+  const resolvedDueDate =
+    clipStr(creditSync?.dueDate || existingCredit?.dueDate || fallbackDue, 20) || fallbackDue;
+  const resolvedPhone = clipStr(creditSync?.customerPhone || existingCredit?.customerPhone || '', 40);
+  const creditId = existingCredit?.id || makeSafeId('crd');
+  const creditStatus: CustomerCreditRecord['status'] =
+    balanceDue <= 0.01
+      ? 'Paid'
+      : effectiveStatus === 'Overdue' || (resolvedDueDate && resolvedDueDate < todayISO())
+        ? 'Overdue'
+        : amountPaid > 0.01
+          ? 'Partial'
+          : 'Open';
+  const creditPayload: Omit<CustomerCreditRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> = {
+    creditRef: existingCredit?.creditRef || clipStr(`CR-${payload.invoiceNo.replace(/^RCP-|^INV-|^POS-/i, '')}`, 40) || 'CR-1001',
+    date: payload.date,
+    dueDate: resolvedDueDate,
+    customerName: payload.customerName,
+    customerPhone: resolvedPhone,
+    receiptId: existingCredit?.receiptId || id,
+    receiptNo: payload.invoiceNo,
+    saleId: id,
+    saleIds: [id],
+    itemsSummary: clipStr(`${payload.itemDescription} (${payload.quantity})`, 500),
+    originalAmount: total,
+    paidAmount: amountPaid,
+    balance: balanceDue,
+    status: creditStatus,
+    lastPaymentDate: existingCredit?.lastPaymentDate || (balanceDue <= 0.01 ? todayISO() : ''),
+    notes: clipStr(
+      balanceDue > 0.01
+        ? `Linked to Sale ${payload.invoiceNo} · Paid ${amountPaid.toLocaleString('en-UG')} · Owed ${balanceDue.toLocaleString('en-UG')}`
+        : `Settled in full from Sale ${payload.invoiceNo}`,
+      LIMITS.notes
+    ),
+  };
+  let syncedCredit: CustomerCreditRecord | null = null;
 
   try {
     if (editId) {
-      const commitUpdate = async (includeCostFields: boolean) => {
-        await commitWrite(
-          updateDoc(doc(db, 'workspaces', ownerId, 'sales', id), {
-            ...(includeCostFields ? payload : corePayload),
+      const commitUpdate = async (includeExtendedFields: boolean) => {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'workspaces', ownerId, 'sales', id), {
+          ...(includeExtendedFields ? payload : corePayload),
+          updatedAt: serverTimestamp(),
+        });
+        if (includeExtendedFields && shouldCreateCredit) {
+          batch.set(doc(db, 'workspaces', ownerId, 'customer_credits', creditId), {
+            ownerId,
+            ...creditPayload,
+            createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          }),
-          'sale',
-          { waitForServer: true }
-        );
+          });
+          syncedCredit = { id: creditId, ownerId, ...creditPayload };
+        } else if (includeExtendedFields && shouldUpdateCredit && existingCredit) {
+          batch.update(doc(db, 'workspaces', ownerId, 'customer_credits', existingCredit.id), {
+            date: creditPayload.date,
+            dueDate: creditPayload.dueDate,
+            customerName: creditPayload.customerName,
+            customerPhone: creditPayload.customerPhone,
+            itemsSummary: creditPayload.itemsSummary,
+            originalAmount: creditPayload.originalAmount,
+            paidAmount: creditPayload.paidAmount,
+            balance: creditPayload.balance,
+            status: creditPayload.status,
+            notes: creditPayload.notes,
+            receiptNo: creditPayload.receiptNo,
+            saleId: creditPayload.saleId,
+            saleIds: creditPayload.saleIds,
+            updatedAt: serverTimestamp(),
+          });
+          syncedCredit = { id: existingCredit.id, ownerId, ...creditPayload };
+        }
+        await commitWrite(batch.commit(), 'sale', { waitForServer: true });
       };
 
       try {
@@ -484,24 +617,34 @@ export async function upsertSale(
           await commitUpdate(true);
         } catch (secondErr) {
           if (!isPermissionDeniedError(secondErr)) throw secondErr;
+          syncedCredit = null;
           await commitUpdate(false);
-          console.warn('Sale update succeeded using core schema fallback (cost fields omitted).');
+          console.warn('Sale update succeeded using core schema fallback (extended fields omitted).');
         }
       }
-      return { record: { id, ownerId, ...payload }, createdProfile: null };
+      return { record: { id, ownerId, ...payload }, createdProfile: null, syncedCredit };
     }
 
     let workspaceExists = await resolveWorkspaceExists(ownerId, hasExistingProfile);
     let createdProfile: BusinessProfile | null = null;
-    const commitCreate = async (includeCostFields: boolean) => {
+    const commitCreate = async (includeExtendedFields: boolean) => {
       const batch = writeBatch(db);
       createdProfile = attachDefaultWorkspaceInBatch(batch, ownerId, workspaceExists);
       batch.set(doc(db, 'workspaces', ownerId, 'sales', id), {
         ownerId,
-        ...(includeCostFields ? payload : corePayload),
+        ...(includeExtendedFields ? payload : corePayload),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      if (includeExtendedFields && shouldCreateCredit) {
+        batch.set(doc(db, 'workspaces', ownerId, 'customer_credits', creditId), {
+          ownerId,
+          ...creditPayload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        syncedCredit = { id: creditId, ownerId, ...creditPayload };
+      }
       await commitWrite(batch.commit(), 'sale', { waitForServer: true });
     };
 
@@ -517,11 +660,12 @@ export async function upsertSale(
         await commitCreate(true);
       } catch (secondErr) {
         if (!isPermissionDeniedError(secondErr)) throw secondErr;
+        syncedCredit = null;
         await commitCreate(false);
-        console.warn('Sale create succeeded using core schema fallback (cost fields omitted).');
+        console.warn('Sale create succeeded using core schema fallback (extended fields omitted).');
       }
     }
-    return { record: { id, ownerId, ...payload }, createdProfile };
+    return { record: { id, ownerId, ...payload }, createdProfile, syncedCredit };
   } catch (error) {
     handleFirestoreError(error, editId ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -1761,6 +1905,7 @@ export function subscribeWorkbook(
     posUsers: [],
     customerCredits: [],
     onlineOrders: [],
+    yearCloses: [],
   };
 
   const readySet = new Set<string>();
@@ -1903,6 +2048,25 @@ export function subscribeWorkbook(
     500,
     (rows) => { state = { ...state, onlineOrders: rows }; },
     (a, b) => (b.date || '').localeCompare(a.date || '')
+  );
+
+  // Non-blocking listener for financial year close snapshots (so offline/rolling updates never block sheets)
+  unsubs.push(
+    onSnapshot(
+      query(sheetCollection(ownerId, 'year_closes'), where('ownerId', '==', ownerId), limit(100)),
+      (snap) => {
+        const rows = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<YearCloseRecord, 'id'>) }))
+          .sort((a, b) => (b.year || 0) - (a.year || 0));
+        state = { ...state, yearCloses: rows };
+        if (initialEmitted) {
+          onData({ ...state });
+        }
+      },
+      () => {
+        // Silently tolerate missing permissions or offline state for optional audit snapshot stream
+      }
+    )
   );
 
   return () => {

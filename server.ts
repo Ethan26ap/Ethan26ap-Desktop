@@ -574,6 +574,156 @@ ${ordersSummary}`;
     }
   });
 
+  // Owner-only online Gemini endpoint for explaining AI Team findings and drafting customer messages.
+  // All figures are computed locally/offline by the app; Gemini never modifies records or sends messages.
+  app.post('/api/ai-team-explain', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      if (req.user?.email_verified === false) {
+        res.status(403).json({ error: 'Verified owner account required to use AI Team explanations.' });
+        return;
+      }
+      const configuredOwnerEmail = (process.env.OWNER_EMAIL || '').trim().toLowerCase();
+      if (configuredOwnerEmail && (req.user?.email || '').trim().toLowerCase() !== configuredOwnerEmail) {
+        res.status(403).json({ error: 'Only the store owner can use the AI Team tab.' });
+        return;
+      }
+
+      const ai = getAiClient();
+      if (!ai) {
+        res.status(503).json({
+          error: 'AI explanations are not configured yet. Please check Settings > Secrets.',
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const allowedAssistants = new Set(['summary', 'profit', 'stock', 'debt', 'expenses', 'sales']);
+      const assistantId = typeof body.assistantId === 'string' && allowedAssistants.has(body.assistantId)
+        ? body.assistantId
+        : '';
+      const mode = body.mode === 'draft-message' ? 'draft-message' : 'explain';
+      if (!assistantId) {
+        res.status(400).json({ error: 'A valid assistantId is required.' });
+        return;
+      }
+
+      const cleanStr = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+      const cleanList = (v: unknown, maxItems: number, maxLen: number) =>
+        Array.isArray(v)
+          ? v.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+              .slice(0, maxItems)
+              .map((item) => item.trim().slice(0, maxLen))
+          : [];
+
+      const assistantName = cleanStr(body.assistantName, 80) || assistantId;
+      const businessName = cleanStr(body.businessName, 120) || 'the store';
+      const currency = cleanStr(body.currency, 8) || 'UGX';
+      const moneyAtRiskUgx = Number.isFinite(Number(body.moneyAtRiskUgx)) ? Math.round(Number(body.moneyAtRiskUgx)) : 0;
+      const moneyAtRiskLabel = cleanStr(body.moneyAtRiskLabel, 120);
+      const findings = cleanList(body.findings, 15, 400);
+      const dataGaps = cleanList(body.dataGaps, 10, 300);
+      const recommendedAction = cleanStr(body.recommendedAction, 400);
+      const paymentInfo = cleanStr(body.paymentInfo, 200);
+
+      let inputPrompt = '';
+      let systemInstruction = '';
+
+      if (mode === 'draft-message') {
+        const dc = (body.draftContext && typeof body.draftContext === 'object'
+          ? body.draftContext
+          : {}) as Record<string, unknown>;
+        const customerName = cleanStr(dc.customerName, 120);
+        if (!customerName) {
+          res.status(400).json({ error: 'Customer name is required to draft a message.' });
+          return;
+        }
+        const amountText = cleanStr(dc.amountText, 80);
+        const ref = cleanStr(dc.ref, 80);
+        const dueDate = cleanStr(dc.dueDate, 40);
+        const daysOverdue = Number.isFinite(Number(dc.daysOverdue)) ? Math.max(0, Math.round(Number(dc.daysOverdue))) : 0;
+        const daysInactive = Number.isFinite(Number(dc.daysInactive)) ? Math.max(0, Math.round(Number(dc.daysInactive))) : 0;
+        const lastItem = cleanStr(dc.lastItem, 160);
+        const itemsSummary = cleanStr(dc.itemsSummary, 200);
+        const messageType = cleanStr(dc.messageType, 40) || (assistantId === 'debt' ? 'debt-reminder' : 'win-back');
+
+        systemInstruction = `You draft short, respectful, practical WhatsApp/SMS messages for "${businessName}" (a grain and produce store in Uganda).
+STRICT RULES:
+- Output ONLY the ready-to-send message text (no quotes, no intro, no bullet points, no markdown).
+- Use ONLY the facts provided below. Never invent discounts, phone numbers, bank details, delivery promises, or dates.
+- Keep it warm, polite, clear, and under 90 words.
+- Never claim the message has already been sent or that any record was updated.`;
+
+        inputPrompt = `Draft a ${messageType === 'debt-reminder' ? 'polite payment reminder' : 'friendly win-back offer message'} with these exact facts:
+- Store: ${businessName}
+- Customer: ${customerName}
+${amountText ? `- Amount owed: ${amountText}` : ''}
+${ref ? `- Reference: ${ref}` : ''}
+${dueDate ? `- Due date: ${dueDate}` : ''}
+${daysOverdue > 0 ? `- Days overdue: ${daysOverdue}` : ''}
+${daysInactive > 0 ? `- Days since last purchase: ${daysInactive}` : ''}
+${lastItem ? `- Last purchased item: ${lastItem}` : ''}
+${itemsSummary ? `- Items: ${itemsSummary}` : ''}
+${paymentInfo ? `- Payment details: ${paymentInfo}` : '- Payment details: Not recorded (do not invent any)'}`;
+      } else {
+        systemInstruction = `You are the ${assistantName} explaining pre-calculated store figures to the owner of "${businessName}" (a grain and produce store in Uganda).
+STRICT RULES:
+- Base every single sentence strictly on the calculated facts given below. Never invent, estimate, or guess missing numbers.
+- If missing data is listed, clearly mention it and explain how adding it improves accuracy.
+- Never change prices, stock, or records, and never claim to have sent any messages.
+- Keep the explanation clear, practical, and easy for a busy shop owner to read in under 180 words (short paragraphs or 3-5 plain lines, no markdown headings).`;
+
+        inputPrompt = `Explain these calculated findings for the ${assistantName}:
+- Estimated money at risk: ${currency} ${moneyAtRiskUgx.toLocaleString('en-US')}${moneyAtRiskLabel ? ` (${moneyAtRiskLabel})` : ''}
+- Calculated findings:
+${findings.length > 0 ? findings.map((f) => `  • ${f}`).join('\n') : '  • None provided'}
+- Missing data gaps:
+${dataGaps.length > 0 ? dataGaps.map((g) => `  • ${g}`).join('\n') : '  • None noted'}
+- Recommended next action: ${recommendedAction || 'None listed'}`;
+      }
+
+      let interaction: { output_text?: string } | null = null;
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          interaction = await ai.interactions.create({
+            model: 'gemini-helium',
+            input: inputPrompt,
+            system_instruction: systemInstruction,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+          });
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (attempt === 0 && isRetryableError(err)) {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (lastErr || !interaction) {
+        const formatted = formatGeminiError(lastErr);
+        console.error('[AI Team Explain Error]', lastErr);
+        res.status(formatted.status).json({ error: formatted.message });
+        return;
+      }
+
+      const text = interaction.output_text?.trim();
+      if (!text) {
+        res.status(502).json({ error: 'Did not receive a text response from Gemini. Please try again.' });
+        return;
+      }
+      res.json({ text });
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      console.error('[AI Team /api/ai-team-explain Error]', err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
   // Server-side WhatsApp Business Cloud API proxy for automatic month-end salary notices
   app.post('/api/whatsapp/send-salary', requireAuth, async (req: AuthRequest, res) => {
     const token = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();

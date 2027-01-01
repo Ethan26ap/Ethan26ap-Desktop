@@ -19,10 +19,10 @@ import type {
   SupplierRecord,
   SupplierStatus,
 } from '../types/workbook';
+import { AddableSelect } from './AddableSelect';
 import {
   FormField,
   inputClass,
-  selectClass,
   SheetHeader,
   StatusText,
   textareaClass,
@@ -307,17 +307,16 @@ export const SuppliersSheet: React.FC<SuppliersSheetProps> = ({
                 />
               </FormField>
               <FormField label="Status" required>
-                <select
+                <AddableSelect
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as SupplierStatus)}
-                  className={selectClass}
-                >
-                  {SUPPLIER_STATUSES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setStatus(val as SupplierStatus)}
+                  options={SUPPLIER_STATUSES}
+                  listKey="supplier_statuses"
+                  addPlaceholder="New supplier status..."
+                  addTitle="Add new supplier status"
+                  maxLength={40}
+                  required
+                />
               </FormField>
 
               <FormField label="Contact Person">
@@ -362,20 +361,15 @@ export const SuppliersSheet: React.FC<SuppliersSheetProps> = ({
               </FormField>
 
               <FormField label="Primary Category">
-                <select
+                <AddableSelect
                   value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  className={selectClass}
-                >
-                  {category && !INVENTORY_CATEGORIES.includes(category) && (
-                    <option value={category}>{category}</option>
-                  )}
-                  {INVENTORY_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setCategory}
+                  options={INVENTORY_CATEGORIES}
+                  listKey="inventory_categories"
+                  addPlaceholder="New category..."
+                  addTitle="Add new category"
+                  maxLength={LIMITS.category}
+                />
               </FormField>
               <FormField label="Notes (optional)" className="sm:col-span-2 lg:col-span-3">
                 <textarea

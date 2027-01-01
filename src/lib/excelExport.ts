@@ -37,6 +37,12 @@ import {
   getVBACodeBundle,
   THISWORKBOOK_SNIPPET,
 } from './vbaMacros';
+import {
+  computeFinancialYearReport,
+  eastAfricaISODate,
+  eastAfricaYear,
+  YEAR_CLOSE_MONTH_LABELS,
+} from './yearClose';
 import type { CurrencyCode, WorkbookData } from '../types/workbook';
 
 const GREEN_DARK = 'FF14532D';
@@ -355,7 +361,8 @@ function safeFilename(businessName: string): string {
 
 export async function generateAndDownloadExcelWorkbook(
   data: WorkbookData,
-  welcomeMessage: string = DEFAULT_WELCOME_MESSAGE
+  welcomeMessage: string = DEFAULT_WELCOME_MESSAGE,
+  selectedYear?: string
 ): Promise<string> {
   const {
     profile,
@@ -3452,6 +3459,442 @@ export async function generateAndDownloadExcelWorkbook(
   wsUsers.autoFilter = `A4:R${maxUsersRow}`;
   addListValidation(wsUsers, 'C', 5, maxUsersRow, ['Admin', 'Manager', 'Cashier', 'Accountant', 'Viewer']);
   addListValidation(wsUsers, 'E', 5, maxUsersRow, ['Active', 'Inactive']);
+
+  // =========================================================
+  // SHEET: KPI Summary (Financial Year Close, EAT)
+  // =========================================================
+  const eatToday = eastAfricaISODate();
+  const currentEatYear = eastAfricaYear();
+  const targetKpiYear =
+    selectedYear && /^\d{4}$/.test(selectedYear) ? selectedYear : currentEatYear;
+  const kpiReport = computeFinancialYearReport(data, targetKpiYear, {
+    openingCashBalance: profile?.openingCashBalance,
+    openingCashDate: profile?.openingCashDate,
+  });
+  const wsKpi = wb.addWorksheet('KPI Summary', {
+    views: [{ showGridLines: true }],
+    properties: { tabColor: { argb: GREEN_MID } },
+    pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+  });
+
+  // 15 columns: A=Label/Category, B..M=Jan..Dec, N=Total, O=%/Extra
+  wsKpi.columns = [
+    { width: 28 },
+    { width: 14 },
+    { width: 14 },
+    { width: 14 },
+    { width: 14 },
+    { width: 14 },
+    { width: 14 },
+    { width: 14 },
+    { width: 14 },
+    { width: 14 },
+    { width: 14 },
+    { width: 14 },
+    { width: 14 },
+    { width: 16 },
+    { width: 12 },
+  ];
+
+  // Title banner
+  wsKpi.mergeCells('A1:O1');
+  const kpiSheetTitle = wsKpi.getCell('A1');
+  kpiSheetTitle.value = `${businessName} — Financial Year ${kpiReport.year} KPI Summary`;
+  kpiSheetTitle.font = { name: 'Calibri', size: 15, bold: true, color: { argb: WHITE } };
+  kpiSheetTitle.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GREEN_DARK } };
+  kpiSheetTitle.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  wsKpi.getRow(1).height = 28;
+
+  wsKpi.mergeCells('A2:O2');
+  const kpiSub = wsKpi.getCell('A2');
+  const periodLabel = kpiReport.isYtd
+    ? `Year-to-Date: ${kpiReport.periodStart} to ${kpiReport.periodEnd} (EAT, UTC+3)`
+    : `Full Financial Year: ${kpiReport.periodStart} to ${kpiReport.periodEnd} (EAT, UTC+3)`;
+  const closedRec = (data.yearCloses || []).find((r) => String(r.year) === kpiReport.year);
+  kpiSub.value = `${periodLabel}   |   Currency: ${currency}   |   Generated: ${eatToday} EAT${closedRec ? `   |   Status: ${closedRec.status} (Rev ${closedRec.revision})` : ''}`;
+  kpiSub.font = { name: 'Calibri', size: 10, italic: true, color: { argb: GREEN_DARK } };
+  kpiSub.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GREEN_LIGHT } };
+  kpiSub.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  wsKpi.getRow(2).height = 20;
+
+  let kr = 4;
+
+  // Section 1: Summary & Year-Close Roll-Forward
+  const writeKpiSectionBar = (rowIdx: number, text: string, lastCol = 'O') => {
+    wsKpi.mergeCells(`A${rowIdx}:${lastCol}${rowIdx}`);
+    const c = wsKpi.getCell(`A${rowIdx}`);
+    c.value = text;
+    c.font = { name: 'Calibri', size: 11, bold: true, color: { argb: WHITE } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GREEN_MID } };
+    c.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    wsKpi.getRow(rowIdx).height = 21;
+  };
+
+  writeKpiSectionBar(kr, `1. FY ${kpiReport.year} Summary & Year-Close Roll-Forward (1 Jan – ${kpiReport.isYtd ? 'Today' : '31 Dec'}, EAT)`);
+  kr += 1;
+
+  const summaryHeaderRow = kr;
+  wsKpi.getRow(summaryHeaderRow).values = [
+    'Metric',
+    'Amount',
+    'Notes',
+  ];
+  wsKpi.mergeCells(`C${summaryHeaderRow}:O${summaryHeaderRow}`);
+  for (let c = 1; c <= 15; c += 1) {
+    const cell = wsKpi.getRow(summaryHeaderRow).getCell(c);
+    cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: GREEN_DARK } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+    cell.border = thinBorder;
+    cell.alignment = { vertical: 'middle', horizontal: c === 2 ? 'right' : 'left' };
+  }
+  wsKpi.getRow(summaryHeaderRow).height = 19;
+  kr += 1;
+
+  const pnlStartPlaceholder = kr;
+  const revRowIdx = pnlStartPlaceholder;
+  const cogsRowIdx = pnlStartPlaceholder + 1;
+  const gpRowIdx = pnlStartPlaceholder + 2;
+  const expRowIdx = pnlStartPlaceholder + 3;
+  const npRowIdx = pnlStartPlaceholder + 4;
+
+  const summaryMetrics: Array<{ label: string; value: number | { formula: string; result: number }; note: string; bold?: boolean }> = [
+    { label: 'Total Revenue (FY Only)', value: kpiReport.revenue, note: `${kpiReport.invoiceCount} invoices dated in FY ${kpiReport.year}` },
+    { label: 'Cost of Goods Sold (COGS)', value: kpiReport.cogs, note: 'Cost of items sold in this financial year' },
+    { label: 'Gross Profit', value: { formula: `B${revRowIdx}-B${cogsRowIdx}`, result: kpiReport.grossProfit }, note: 'Revenue − Cost of Goods Sold', bold: true },
+    { label: 'Total Expenses', value: kpiReport.expenses, note: 'Operating expenses dated in this financial year' },
+    { label: 'Net Profit', value: { formula: `B${gpRowIdx}-B${expRowIdx}`, result: kpiReport.netProfit }, note: 'Gross Profit − Total Expenses', bold: true },
+    { label: `Opening Stock Value (1 Jan ${kpiReport.year})`, value: kpiReport.openingStockValue, note: `${kpiReport.openingStockUnits} units carried forward from 31 Dec ${kpiReport.yearNumber - 1} (not revenue/purchases/profit)` },
+    { label: `Closing Stock Value (${kpiReport.periodEnd})`, value: kpiReport.closingStockValue, note: `${kpiReport.closingStockUnits} units at cost — carries forward to 1 Jan ${kpiReport.yearNumber + 1}` },
+    { label: `Opening Cash at Hand (1 Jan ${kpiReport.year})`, value: kpiReport.openingCashAtHand, note: `Carried forward from 31 Dec ${kpiReport.yearNumber - 1} (not new revenue)` },
+    { label: `Closing Cash at Hand (${kpiReport.periodEnd})`, value: kpiReport.closingCashAtHand, note: `Carries forward to 1 Jan ${kpiReport.yearNumber + 1}` },
+    { label: 'Prior-Year Debt Collected', value: kpiReport.priorYearDebtCollected, note: 'Adds to cash at hand only; excluded from FY revenue and profit' },
+    { label: 'Unpaid Customer Debts', value: kpiReport.unpaidCustomerDebts, note: `${kpiReport.unpaidCustomerDebtItems.length} open/unpaid balances visible across years` },
+    { label: 'Unpaid Supplier Balances', value: kpiReport.supplierBalances, note: `${kpiReport.supplierBalanceItems.length} open ordered supplier balances visible across years` },
+  ];
+
+  for (const m of summaryMetrics) {
+    const r = wsKpi.getRow(kr);
+    r.getCell(1).value = m.label;
+    r.getCell(2).value = m.value;
+    r.getCell(2).numFmt = curFmt;
+    r.getCell(3).value = m.note;
+    wsKpi.mergeCells(`C${kr}:O${kr}`);
+    for (let c = 1; c <= 15; c += 1) {
+      const cell = r.getCell(c);
+      cell.border = thinBorder;
+      cell.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: Boolean(m.bold || c === 1),
+        color: { argb: m.bold ? GREEN_DARK : NAVY },
+      };
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: m.bold ? GREEN_LIGHT : WHITE },
+      };
+      cell.alignment = { vertical: 'middle', horizontal: c === 2 ? 'right' : 'left' };
+    }
+    r.height = 19;
+    kr += 1;
+  }
+
+  kr += 1;
+
+  // Section 2: Monthly P&L (Jan–Dec)
+  writeKpiSectionBar(
+    kr,
+    `2. FY ${kpiReport.year} Monthly Profit & Loss (Jan–Dec, EAT) — ${kpiReport.isYtd ? 'YTD Total' : 'Full Year Total'}`,
+    'H'
+  );
+  kr += 1;
+
+  const monthlyHeaders = [
+    'Month',
+    'Invoices',
+    'Revenue',
+    'COGS',
+    'Gross Profit',
+    'Expenses',
+    'Net Profit',
+    'Net Margin',
+  ];
+  const mhRow = wsKpi.getRow(kr);
+  monthlyHeaders.forEach((h, idx) => {
+    const cell = mhRow.getCell(idx + 1);
+    cell.value = h;
+    cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: GREEN_DARK } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+    cell.border = thinBorder;
+    cell.alignment = { vertical: 'middle', horizontal: idx === 0 ? 'left' : 'right' };
+  });
+  mhRow.height = 19;
+  kr += 1;
+
+  const monthFirstRow = kr;
+  for (const mo of kpiReport.months) {
+    const r = wsKpi.getRow(kr);
+    r.getCell(1).value = mo.isFuture ? `${mo.label} (Upcoming)` : mo.label;
+    r.getCell(2).value = mo.invoiceCount;
+    r.getCell(3).value = mo.revenue;
+    r.getCell(4).value = mo.cogs;
+    r.getCell(5).value = { formula: `C${kr}-D${kr}`, result: mo.grossProfit };
+    r.getCell(6).value = mo.expenses;
+    r.getCell(7).value = { formula: `E${kr}-F${kr}`, result: mo.netProfit };
+    r.getCell(8).value = { formula: `IF(C${kr}>0,G${kr}/C${kr},0)`, result: mo.revenue > 0 ? mo.netProfit / mo.revenue : 0 };
+    r.getCell(2).numFmt = '#,##0';
+    for (let c = 3; c <= 7; c += 1) r.getCell(c).numFmt = curFmt;
+    r.getCell(8).numFmt = '0.0%';
+    for (let c = 1; c <= 8; c += 1) {
+      const cell = r.getCell(c);
+      cell.border = thinBorder;
+      cell.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: c === 5 || c === 7,
+        italic: mo.isFuture,
+        color: { argb: mo.isFuture ? 'FF94A3B8' : NAVY },
+      };
+      cell.alignment = { vertical: 'middle', horizontal: c === 1 ? 'left' : 'right' };
+      if (kr % 2 === 0) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFAFBFD' } };
+      }
+    }
+    r.height = 18;
+    kr += 1;
+  }
+  const monthLastRow = kr - 1;
+  const mtRow = wsKpi.getRow(kr);
+  mtRow.getCell(1).value = kpiReport.isYtd ? `YTD Total (to ${kpiReport.periodEnd})` : `Full Year Total (${kpiReport.year})`;
+  mtRow.getCell(2).value = { formula: `SUM(B${monthFirstRow}:B${monthLastRow})`, result: kpiReport.invoiceCount };
+  mtRow.getCell(3).value = { formula: `SUM(C${monthFirstRow}:C${monthLastRow})`, result: kpiReport.revenue };
+  mtRow.getCell(4).value = { formula: `SUM(D${monthFirstRow}:D${monthLastRow})`, result: kpiReport.cogs };
+  mtRow.getCell(5).value = { formula: `SUM(E${monthFirstRow}:E${monthLastRow})`, result: kpiReport.grossProfit };
+  mtRow.getCell(6).value = { formula: `SUM(F${monthFirstRow}:F${monthLastRow})`, result: kpiReport.expenses };
+  mtRow.getCell(7).value = { formula: `SUM(G${monthFirstRow}:G${monthLastRow})`, result: kpiReport.netProfit };
+  mtRow.getCell(8).value = { formula: `IF(C${kr}>0,G${kr}/C${kr},0)`, result: kpiReport.revenue > 0 ? kpiReport.netProfit / kpiReport.revenue : 0 };
+  mtRow.getCell(2).numFmt = '#,##0';
+  for (let c = 3; c <= 7; c += 1) mtRow.getCell(c).numFmt = curFmt;
+  mtRow.getCell(8).numFmt = '0.0%';
+  for (let c = 1; c <= 8; c += 1) {
+    const cell = mtRow.getCell(c);
+    cell.border = thinBorder;
+    cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: GREEN_DARK } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GREEN_LIGHT } };
+    cell.alignment = { vertical: 'middle', horizontal: c === 1 ? 'left' : 'right' };
+  }
+  mtRow.height = 20;
+  kr += 2;
+
+  // Section 3: Expense Breakdown by Category (Jan–Dec + Year Total + %)
+  writeKpiSectionBar(kr, `3. FY ${kpiReport.year} Expense Breakdown by Category (Monthly & Year Total)`, 'O');
+  kr += 1;
+
+  const expHeaders = ['Category', ...YEAR_CLOSE_MONTH_LABELS, 'Year Total', '% Share'];
+  const ehRow = wsKpi.getRow(kr);
+  expHeaders.forEach((h, idx) => {
+    const cell = ehRow.getCell(idx + 1);
+    cell.value = h;
+    cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: GREEN_DARK } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+    cell.border = thinBorder;
+    cell.alignment = { vertical: 'middle', horizontal: idx === 0 ? 'left' : 'right' };
+  });
+  ehRow.height = 19;
+  kr += 1;
+
+  const expFirstRow = kr;
+  if (kpiReport.expenseCategoryMatrix.length === 0) {
+    wsKpi.mergeCells(`A${kr}:O${kr}`);
+    const emptyCell = wsKpi.getCell(`A${kr}`);
+    emptyCell.value = `No expenses recorded in FY ${kpiReport.year}.`;
+    emptyCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF64748B' } };
+    emptyCell.border = thinBorder;
+    wsKpi.getRow(kr).height = 19;
+    kr += 1;
+  } else {
+    const expTotalRowIdx = expFirstRow + kpiReport.expenseCategoryMatrix.length;
+    for (const cat of kpiReport.expenseCategoryMatrix) {
+      const r = wsKpi.getRow(kr);
+      r.getCell(1).value = cat.category;
+      for (let m = 0; m < 12; m += 1) {
+        r.getCell(m + 2).value = cat.monthly[m] || 0;
+        r.getCell(m + 2).numFmt = curFmt;
+      }
+      r.getCell(14).value = { formula: `SUM(B${kr}:M${kr})`, result: cat.total };
+      r.getCell(14).numFmt = curFmt;
+      r.getCell(15).value = { formula: `IF($N$${expTotalRowIdx}>0,N${kr}/$N$${expTotalRowIdx},0)`, result: kpiReport.expenses > 0 ? cat.total / kpiReport.expenses : 0 };
+      r.getCell(15).numFmt = '0.0%';
+      for (let c = 1; c <= 15; c += 1) {
+        const cell = r.getCell(c);
+        cell.border = thinBorder;
+        cell.font = { name: 'Calibri', size: 9, bold: c === 1 || c === 14, color: { argb: NAVY } };
+        cell.alignment = { vertical: 'middle', horizontal: c === 1 ? 'left' : 'right' };
+        if (kr % 2 === 0) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFAFBFD' } };
+      }
+      r.height = 18;
+      kr += 1;
+    }
+    const expLastRow = kr - 1;
+    const etRow = wsKpi.getRow(kr);
+    etRow.getCell(1).value = 'Total Expenses';
+    for (let m = 0; m < 12; m += 1) {
+      const colL = String.fromCharCode(66 + m);
+      etRow.getCell(m + 2).value = {
+        formula: `SUM(${colL}${expFirstRow}:${colL}${expLastRow})`,
+        result: kpiReport.monthlyExpenseTotals[m] || 0,
+      };
+      etRow.getCell(m + 2).numFmt = curFmt;
+    }
+    etRow.getCell(14).value = { formula: `SUM(N${expFirstRow}:N${expLastRow})`, result: kpiReport.expenses };
+    etRow.getCell(14).numFmt = curFmt;
+    etRow.getCell(15).value = kpiReport.expenses > 0 ? 1 : 0;
+    etRow.getCell(15).numFmt = '0.0%';
+    for (let c = 1; c <= 15; c += 1) {
+      const cell = etRow.getCell(c);
+      cell.border = thinBorder;
+      cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: GREEN_DARK } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GREEN_LIGHT } };
+      cell.alignment = { vertical: 'middle', horizontal: c === 1 ? 'left' : 'right' };
+    }
+    etRow.height = 20;
+    kr += 1;
+  }
+  kr += 1;
+
+  // Section 4: Opening & Closing Stock Snapshot at Cost
+  const writeStockTable = (title: string, items: typeof kpiReport.closingStockItems, totalVal: number) => {
+    writeKpiSectionBar(kr, title, 'G');
+    kr += 1;
+    const sh = wsKpi.getRow(kr);
+    ['SKU', 'Item', 'Category', 'Unit', 'Qty', 'Unit Cost', 'Cost Value'].forEach((h, idx) => {
+      const cell = sh.getCell(idx + 1);
+      cell.value = h;
+      cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: GREEN_DARK } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+      cell.border = thinBorder;
+      cell.alignment = { vertical: 'middle', horizontal: idx >= 4 ? 'right' : 'left' };
+    });
+    sh.height = 18;
+    kr += 1;
+    const sFirst = kr;
+    if (items.length === 0) {
+      wsKpi.mergeCells(`A${kr}:G${kr}`);
+      const c = wsKpi.getCell(`A${kr}`);
+      c.value = 'No stock held at this date.';
+      c.font = { name: 'Calibri', size: 9, italic: true, color: { argb: 'FF64748B' } };
+      c.border = thinBorder;
+      wsKpi.getRow(kr).height = 18;
+      kr += 1;
+    } else {
+      for (const it of items) {
+        const r = wsKpi.getRow(kr);
+        r.getCell(1).value = it.sku;
+        r.getCell(2).value = it.name;
+        r.getCell(3).value = it.category;
+        r.getCell(4).value = it.unit;
+        r.getCell(5).value = it.quantity;
+        r.getCell(6).value = it.unitCost;
+        r.getCell(7).value = { formula: `E${kr}*F${kr}`, result: it.costValue };
+        r.getCell(5).numFmt = '#,##0.##';
+        r.getCell(6).numFmt = curFmt;
+        r.getCell(7).numFmt = curFmt;
+        for (let c = 1; c <= 7; c += 1) {
+          const cell = r.getCell(c);
+          cell.border = thinBorder;
+          cell.font = { name: 'Calibri', size: 9, color: { argb: NAVY } };
+          cell.alignment = { vertical: 'middle', horizontal: c >= 5 ? 'right' : 'left' };
+        }
+        r.height = 17;
+        kr += 1;
+      }
+      const sLast = kr - 1;
+      const st = wsKpi.getRow(kr);
+      st.getCell(1).value = 'Total';
+      wsKpi.mergeCells(`A${kr}:D${kr}`);
+      st.getCell(5).value = { formula: `SUM(E${sFirst}:E${sLast})` };
+      st.getCell(5).numFmt = '#,##0.##';
+      st.getCell(7).value = { formula: `SUM(G${sFirst}:G${sLast})`, result: totalVal };
+      st.getCell(7).numFmt = curFmt;
+      for (let c = 1; c <= 7; c += 1) {
+        const cell = st.getCell(c);
+        cell.border = thinBorder;
+        cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: GREEN_DARK } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GREEN_LIGHT } };
+        cell.alignment = { vertical: 'middle', horizontal: c >= 5 ? 'right' : 'left' };
+      }
+      st.height = 19;
+      kr += 1;
+    }
+    kr += 1;
+  };
+
+  writeStockTable(`4A. Opening Stock Snapshot (1 Jan ${kpiReport.year} — Carried Forward)`, kpiReport.openingStockItems, kpiReport.openingStockValue);
+  writeStockTable(`4B. Closing Stock Snapshot (${kpiReport.periodEnd} — Carries Forward at Cost)`, kpiReport.closingStockItems, kpiReport.closingStockValue);
+
+  // Section 5: Unpaid Customer Debts & Supplier Balances
+  writeKpiSectionBar(kr, `5. Unpaid Customer Debts & Supplier Balances (Visible Across Years)`, 'F');
+  kr += 1;
+  const balHeaders = ['Type', 'Reference', 'Date', 'Party', 'Status / Item', 'Balance'];
+  const bh = wsKpi.getRow(kr);
+  balHeaders.forEach((h, idx) => {
+    const cell = bh.getCell(idx + 1);
+    cell.value = h;
+    cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: GREEN_DARK } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+    cell.border = thinBorder;
+    cell.alignment = { vertical: 'middle', horizontal: idx === 5 ? 'right' : 'left' };
+  });
+  bh.height = 18;
+  kr += 1;
+
+  const combinedBalances = [
+    ...kpiReport.unpaidCustomerDebtItems.map((d) => ({
+      type: `Customer Debt (${d.source})`,
+      ref: d.refNo,
+      date: d.date,
+      party: d.customerName,
+      detail: d.status,
+      amount: d.balance,
+    })),
+    ...kpiReport.supplierBalanceItems.map((s) => ({
+      type: 'Supplier Balance (Ordered)',
+      ref: s.purchaseNo,
+      date: s.date,
+      party: s.supplier,
+      detail: s.itemName,
+      amount: s.amount,
+    })),
+  ];
+
+  if (combinedBalances.length === 0) {
+    wsKpi.mergeCells(`A${kr}:F${kr}`);
+    const c = wsKpi.getCell(`A${kr}`);
+    c.value = 'No unpaid customer debts or supplier balances as of this period end.';
+    c.font = { name: 'Calibri', size: 9, italic: true, color: { argb: 'FF64748B' } };
+    c.border = thinBorder;
+    wsKpi.getRow(kr).height = 18;
+    kr += 1;
+  } else {
+    for (const rowItem of combinedBalances) {
+      const r = wsKpi.getRow(kr);
+      r.getCell(1).value = rowItem.type;
+      r.getCell(2).value = rowItem.ref;
+      r.getCell(3).value = rowItem.date;
+      r.getCell(4).value = rowItem.party;
+      r.getCell(5).value = rowItem.detail;
+      r.getCell(6).value = rowItem.amount;
+      r.getCell(6).numFmt = curFmt;
+      for (let c = 1; c <= 6; c += 1) {
+        const cell = r.getCell(c);
+        cell.border = thinBorder;
+        cell.font = { name: 'Calibri', size: 9, color: { argb: NAVY } };
+        cell.alignment = { vertical: 'middle', horizontal: c === 6 ? 'right' : 'left' };
+      }
+      r.height = 17;
+      kr += 1;
+    }
+  }
 
   // Trigger real browser download
   const buffer = await wb.xlsx.writeBuffer();

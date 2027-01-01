@@ -1,5 +1,6 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Cloud,
   Download,
@@ -7,17 +8,41 @@ import {
   RefreshCw,
   Wifi,
   WifiOff,
+  XCircle,
 } from 'lucide-react';
 import { waitForPendingWrites } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { LiveSyncMeta } from '../lib/ledgerAutomation';
+import type { NativeUpdateStatus } from '../types/desktop';
 
 interface UpdatesSyncSheetProps {
   syncMeta: LiveSyncMeta;
   onRefreshData?: () => Promise<void>;
 }
 
+const VALID_NATIVE_STATES = new Set<NativeUpdateStatus['state']>([
+  'idle',
+  'downloading',
+  'installing',
+  'up-to-date',
+  'failed',
+]);
+
+function normalizeNativeStatus(raw: unknown): NativeUpdateStatus | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as { state?: unknown; message?: unknown; version?: unknown };
+  if (typeof candidate.state !== 'string' || !VALID_NATIVE_STATES.has(candidate.state as NativeUpdateStatus['state'])) {
+    return null;
+  }
+  return {
+    state: candidate.state as NativeUpdateStatus['state'],
+    message: typeof candidate.message === 'string' ? candidate.message : undefined,
+    version: typeof candidate.version === 'string' ? candidate.version : undefined,
+  };
+}
+
 export const UpdatesSyncSheet: React.FC<UpdatesSyncSheetProps> = ({ syncMeta, onRefreshData }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
   const [updateStatus, setUpdateStatus] = useState<'checking' | 'up-to-date' | 'update-available' | 'offline' | 'error'>('checking');
   const [latestRelease, setLatestRelease] = useState<{ tag: string; name: string; url: string } | null>(null);
@@ -25,6 +50,18 @@ export const UpdatesSyncSheet: React.FC<UpdatesSyncSheetProps> = ({ syncMeta, on
   const [syncing, setSyncing] = useState<boolean>(false);
   const [syncSuccessMessage, setSyncSuccessMessage] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [nativeStatus, setNativeStatus] = useState<NativeUpdateStatus>(() => {
+    if (typeof window !== 'undefined') {
+      const initial = normalizeNativeStatus(window.__ledgerUpdateStatus);
+      if (initial) return initial;
+    }
+    return { state: 'idle' };
+  });
+  const [confirmRestartWarnings, setConfirmRestartWarnings] = useState<string[] | null>(null);
+
+  const hasNativeUpdater =
+    typeof window !== 'undefined' && typeof window.ledgerDesktop?.updateNow === 'function';
+  const isNativeBusy = nativeStatus.state === 'downloading' || nativeStatus.state === 'installing';
 
   const buildNumber = typeof process !== 'undefined' && process.env?.BUILD_NUMBER ? process.env.BUILD_NUMBER : '';
   const githubRepo = (typeof process !== 'undefined' && process.env?.GITHUB_REPOSITORY) || 'oumabrian/ledgersheet';
@@ -96,6 +133,124 @@ export const UpdatesSyncSheet: React.FC<UpdatesSyncSheetProps> = ({ syncMeta, on
     };
   }, [checkForUpdates]);
 
+  useEffect(() => {
+    if (!hasNativeUpdater) return;
+    const handleNativeStatus = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      const next = normalizeNativeStatus(detail);
+      if (next) {
+        setNativeStatus(next);
+      }
+    };
+    const existing = normalizeNativeStatus(window.__ledgerUpdateStatus);
+    if (existing) {
+      setNativeStatus(existing);
+    }
+    window.addEventListener('ledgerUpdateStatus', handleNativeStatus as EventListener);
+    return () => {
+      window.removeEventListener('ledgerUpdateStatus', handleNativeStatus as EventListener);
+    };
+  }, [hasNativeUpdater]);
+
+  const detectUnfinishedWork = useCallback((): string[] => {
+    const warnings: string[] = [];
+    if (syncMeta.hasPendingWrites) {
+      warnings.push('You have saved changes waiting to upload to Firestore. They will not be deleted and will finish syncing after restart.');
+    }
+
+    const root = containerRef.current;
+    let hasOpenFormDialog = false;
+    const dialogs = document.querySelectorAll('[role="dialog"], dialog[open]');
+    for (let i = 0; i < dialogs.length; i++) {
+      const dialog = dialogs[i];
+      if (root && (root.contains(dialog) || dialog.contains(root))) continue;
+      if (dialog.querySelector('input:not([type="hidden"]), textarea, select')) {
+        hasOpenFormDialog = true;
+        break;
+      }
+    }
+
+    let hasDirtyField = false;
+    const fields = document.querySelectorAll('input, textarea, select');
+    for (let i = 0; i < fields.length; i++) {
+      const el = fields[i];
+      if (root && root.contains(el)) continue;
+      if (el instanceof HTMLInputElement) {
+        const type = el.type.toLowerCase();
+        if (type === 'hidden' || type === 'button' || type === 'submit' || type === 'reset' || type === 'image') {
+          continue;
+        }
+        if (type === 'checkbox' || type === 'radio') {
+          if (el.checked !== el.defaultChecked) {
+            hasDirtyField = true;
+            break;
+          }
+        } else if (el.value !== el.defaultValue) {
+          hasDirtyField = true;
+          break;
+        }
+      } else if (el instanceof HTMLTextAreaElement) {
+        if (el.value !== el.defaultValue) {
+          hasDirtyField = true;
+          break;
+        }
+      } else if (el instanceof HTMLSelectElement) {
+        for (let j = 0; j < el.options.length; j++) {
+          if (el.options[j].selected !== el.options[j].defaultSelected) {
+            hasDirtyField = true;
+            break;
+          }
+        }
+        if (hasDirtyField) break;
+      }
+    }
+
+    if (hasOpenFormDialog || hasDirtyField) {
+      warnings.push('An unfinished form is open in the app. Updating will restart the app and unsaved form entries may be cleared.');
+    }
+
+    return warnings;
+  }, [syncMeta.hasPendingWrites]);
+
+  const startNativeUpdate = useCallback(() => {
+    setConfirmRestartWarnings(null);
+    if (!hasNativeUpdater || !window.ledgerDesktop?.updateNow) return;
+    if (!navigator.onLine) {
+      setNativeStatus({
+        state: 'failed',
+        message: 'Device is offline. Connect to the internet to download the update.',
+      });
+      return;
+    }
+    setNativeStatus({ state: 'downloading', message: 'Checking latest GitHub release...' });
+    try {
+      const maybePromise = window.ledgerDesktop.updateNow();
+      if (maybePromise && typeof (maybePromise as Promise<void>).catch === 'function') {
+        (maybePromise as Promise<void>).catch((err: unknown) => {
+          setNativeStatus({
+            state: 'failed',
+            message: err instanceof Error ? err.message : 'Could not start the update.',
+          });
+        });
+      }
+    } catch (err) {
+      setNativeStatus({
+        state: 'failed',
+        message: err instanceof Error ? err.message : 'Could not start the update.',
+      });
+    }
+  }, [hasNativeUpdater]);
+
+  const handleUpdateNowClick = () => {
+    if (!hasNativeUpdater || isNativeBusy) return;
+    const warnings = detectUnfinishedWork();
+    if (warnings.length > 0) {
+      setConfirmRestartWarnings(warnings);
+      return;
+    }
+    startNativeUpdate();
+  };
+
   const handleSyncNow = async () => {
     if (!navigator.onLine) {
       setSyncError('Device is offline. Connect to the internet to sync with Firestore.');
@@ -119,7 +274,7 @@ export const UpdatesSyncSheet: React.FC<UpdatesSyncSheetProps> = ({ syncMeta, on
   };
 
   return (
-    <div className="p-4 sm:p-6 max-w-4xl mx-auto space-y-6">
+    <div ref={containerRef} className="p-4 sm:p-6 max-w-4xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs">
         <div>
           <h2 className="font-display text-lg font-bold text-[#1C0E05] flex items-center gap-2">
@@ -197,12 +352,114 @@ export const UpdatesSyncSheet: React.FC<UpdatesSyncSheetProps> = ({ syncMeta, on
             </div>
           )}
 
-          <div className="pt-2">
+          {hasNativeUpdater && nativeStatus.state !== 'idle' && (
+            <div
+              role="status"
+              className={`p-3 rounded-xl border text-xs space-y-1 ${
+                nativeStatus.state === 'failed'
+                  ? 'bg-red-50 border-red-200 text-red-800'
+                  : nativeStatus.state === 'up-to-date'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-teal-50 border-teal-200 text-teal-900'
+              }`}
+            >
+              <div className="font-bold flex items-center gap-1.5">
+                {nativeStatus.state === 'downloading' && (
+                  <>
+                    <Download className="w-3.5 h-3.5 animate-bounce" />
+                    <span>Downloading</span>
+                  </>
+                )}
+                {nativeStatus.state === 'installing' && (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Installing</span>
+                  </>
+                )}
+                {nativeStatus.state === 'up-to-date' && (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Up to date</span>
+                  </>
+                )}
+                {nativeStatus.state === 'failed' && (
+                  <>
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>Failed</span>
+                  </>
+                )}
+                {nativeStatus.version && (
+                  <span className="font-mono text-[11px] opacity-80">({nativeStatus.version})</span>
+                )}
+              </div>
+              {nativeStatus.message && <p className="leading-relaxed">{nativeStatus.message}</p>}
+            </div>
+          )}
+
+          {hasNativeUpdater && confirmRestartWarnings && (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-2.5">
+              <div className="font-bold flex items-center gap-1.5 text-amber-900">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-700" />
+                <span>Before updating and restarting</span>
+              </div>
+              <ul className="list-disc pl-4 space-y-1 text-amber-900">
+                {confirmRestartWarnings.map((warning, idx) => (
+                  <li key={idx}>{warning}</li>
+                ))}
+              </ul>
+              <p className="text-[11px] text-amber-800">
+                Your saved data and any changes waiting to upload will never be deleted.
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setConfirmRestartWarnings(null)}
+                  className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={startNativeUpdate}
+                  className="px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold cursor-pointer"
+                >
+                  Update &amp; Restart
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="pt-2 space-y-2">
+            {hasNativeUpdater && (
+              <button
+                type="button"
+                disabled={isNativeBusy}
+                onClick={handleUpdateNowClick}
+                className="w-full py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {isNativeBusy ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {nativeStatus.state === 'downloading'
+                    ? 'Downloading...'
+                    : nativeStatus.state === 'installing'
+                      ? 'Installing...'
+                      : 'Update now'}
+                </span>
+              </button>
+            )}
             <button
               type="button"
-              disabled={updateStatus === 'checking'}
+              disabled={updateStatus === 'checking' || isNativeBusy}
               onClick={() => void checkForUpdates()}
-              className="w-full py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              className={`w-full py-2.5 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 ${
+                hasNativeUpdater
+                  ? 'bg-slate-100 hover:bg-slate-200 text-[#1C0E05]'
+                  : 'bg-[#0F766E] hover:bg-[#115E59] text-white'
+              }`}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${updateStatus === 'checking' ? 'animate-spin' : ''}`} />
               <span>Check for Updates</span>

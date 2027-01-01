@@ -13,10 +13,10 @@ import type {
   OnlinePaymentStatus,
   SaleRecord,
 } from '../types/workbook';
+import { AddableSelect } from './AddableSelect';
 import {
   FormField,
   inputClass,
-  selectClass,
   StatusText,
   textareaClass,
 } from './FormPrimitives';
@@ -457,17 +457,16 @@ export const OnlineOrdersSheet: React.FC<OnlineOrdersSheetProps> = ({
                 />
               </FormField>
               <FormField label="Channel" required>
-                <select
+                <AddableSelect
                   value={channel}
-                  onChange={(e) => setChannel(e.target.value as OnlineOrderChannel)}
-                  className={selectClass}
-                >
-                  {CHANNELS.map((ch) => (
-                    <option key={ch} value={ch}>
-                      {ch}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setChannel(val as OnlineOrderChannel)}
+                  options={CHANNELS}
+                  listKey="online_order_channels"
+                  addPlaceholder="New order channel..."
+                  addTitle="Add new channel"
+                  maxLength={40}
+                  required
+                />
               </FormField>
 
               <FormField label="Phone / WhatsApp">
@@ -498,35 +497,35 @@ export const OnlineOrdersSheet: React.FC<OnlineOrdersSheetProps> = ({
                 />
               </FormField>
               <FormField label="Order Status" required>
-                <select
+                <AddableSelect
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as OnlineOrderStatus)}
-                  className={selectClass}
-                >
-                  {STATUSES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setStatus(val as OnlineOrderStatus)}
+                  options={STATUSES}
+                  listKey="online_order_statuses"
+                  addPlaceholder="New order status..."
+                  addTitle="Add new order status"
+                  maxLength={40}
+                  required
+                />
               </FormField>
 
               <FormField label="Produce Item / Inquiry Description" required className="sm:col-span-2">
                 {stockedItems.length > 0 ? (
                   <div className="space-y-1.5">
-                    <select
+                    <AddableSelect
                       value={selectedItem ? selectedItem.name : itemDescription}
-                      onChange={(e) => handleSelectItem(e.target.value)}
-                      className={selectClass}
-                    >
-                      <option value="">Select from Inventory catalog...</option>
-                      {stockedItems.map((item) => (
-                        <option key={item.id} value={item.name}>
-                          {item.name} — {getQtyLeft(item)} {item.unit || 'units'} left ·{' '}
-                          {formatMoney(item.sellingPrice, currency)}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={handleSelectItem}
+                      onAddCustom={(val) => setItemDescription(val)}
+                      options={stockedItems.map((item) => ({
+                        value: item.name,
+                        label: `${item.name} — ${getQtyLeft(item)} ${item.unit || 'units'} left · ${formatMoney(item.sellingPrice, currency)}`,
+                      }))}
+                      listKey="sale_items"
+                      placeholderOption="Select from Inventory catalog..."
+                      addPlaceholder="New produce item..."
+                      addTitle="Add new item"
+                      maxLength={200}
+                    />
                     <input
                       type="text"
                       required
@@ -585,29 +584,37 @@ export const OnlineOrdersSheet: React.FC<OnlineOrdersSheetProps> = ({
               </FormField>
 
               <FormField label="Online Payment Status">
-                <select
+                <AddableSelect
                   value={paymentStatus}
-                  onChange={(e) => setPaymentStatus(e.target.value as OnlinePaymentStatus)}
-                  className={selectClass}
-                >
-                  <option value="Unpaid">Unpaid</option>
-                  <option value="Paid Online">Paid Online</option>
-                  <option value="Refunded">Refunded (Auto on Void)</option>
-                </select>
+                  onChange={(val) => setPaymentStatus(val as OnlinePaymentStatus)}
+                  options={[
+                    { value: 'Unpaid', label: 'Unpaid' },
+                    { value: 'Paid Online', label: 'Paid Online' },
+                    { value: 'Refunded', label: 'Refunded (Auto on Void)' },
+                  ]}
+                  listKey="online_payment_statuses"
+                  addPlaceholder="New payment status..."
+                  addTitle="Add new payment status"
+                  maxLength={40}
+                />
               </FormField>
 
               <FormField label="Payment Method">
-                <select
+                <AddableSelect
                   value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value as OnlinePaymentMethod)}
-                  className={selectClass}
-                >
-                  <option value="MTN MoMo">MTN MoMo</option>
-                  <option value="Airtel Money">Airtel Money</option>
-                  <option value="Bank Transfer">Bank Transfer</option>
-                  <option value="Card">Card</option>
-                  <option value="None">None</option>
-                </select>
+                  onChange={(val) => setPaymentMethod(val as OnlinePaymentMethod)}
+                  options={[
+                    { value: 'MTN MoMo', label: 'MTN MoMo' },
+                    { value: 'Airtel Money', label: 'Airtel Money' },
+                    { value: 'Bank Transfer', label: 'Bank Transfer' },
+                    { value: 'Card', label: 'Card' },
+                    { value: 'None', label: 'None' },
+                  ]}
+                  listKey="online_payment_methods"
+                  addPlaceholder="New payment method..."
+                  addTitle="Add new payment method"
+                  maxLength={40}
+                />
               </FormField>
 
               <FormField label="Payment Reference">
@@ -1026,20 +1033,21 @@ export const OnlineOrdersSheet: React.FC<OnlineOrdersSheetProps> = ({
                       />
                     </FormField>
                     <FormField label="Select Produce Item" required className="sm:col-span-2">
-                      <select
+                      <AddableSelect
                         required
                         value={itemDescription}
-                        onChange={(e) => handleSelectItem(e.target.value)}
-                        className={selectClass}
-                      >
-                        <option value="">Choose item from catalog...</option>
-                        {stockedItems.map((item) => (
-                          <option key={item.id} value={item.name}>
-                            {item.name} — {getQtyLeft(item)} {item.unit || 'units'} left ·{' '}
-                            {formatMoney(item.sellingPrice, currency)}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={handleSelectItem}
+                        onAddCustom={(val) => setItemDescription(val)}
+                        options={stockedItems.map((item) => ({
+                          value: item.name,
+                          label: `${item.name} — ${getQtyLeft(item)} ${item.unit || 'units'} left · ${formatMoney(item.sellingPrice, currency)}`,
+                        }))}
+                        listKey="sale_items"
+                        placeholderOption="Choose item from catalog..."
+                        addPlaceholder="New produce item..."
+                        addTitle="Add new item"
+                        maxLength={200}
+                      />
                       {selectedItem && (
                         <p
                           className={`mt-1 text-[11px] font-medium tabular-nums ${
@@ -1070,27 +1078,35 @@ export const OnlineOrdersSheet: React.FC<OnlineOrdersSheetProps> = ({
                       </div>
                     </div>
                     <FormField label="Payment Method">
-                      <select
+                      <AddableSelect
                         value={paymentMethod}
-                        onChange={(e) => setPaymentMethod(e.target.value as OnlinePaymentMethod)}
-                        className={selectClass}
-                      >
-                        <option value="MTN MoMo">MTN MoMo</option>
-                        <option value="Airtel Money">Airtel Money</option>
-                        <option value="Bank Transfer">Bank Transfer</option>
-                        <option value="Card">Card</option>
-                        <option value="None">Pay on Delivery</option>
-                      </select>
+                        onChange={(val) => setPaymentMethod(val as OnlinePaymentMethod)}
+                        options={[
+                          { value: 'MTN MoMo', label: 'MTN MoMo' },
+                          { value: 'Airtel Money', label: 'Airtel Money' },
+                          { value: 'Bank Transfer', label: 'Bank Transfer' },
+                          { value: 'Card', label: 'Card' },
+                          { value: 'None', label: 'Pay on Delivery' },
+                        ]}
+                        listKey="online_payment_methods"
+                        addPlaceholder="New payment method..."
+                        addTitle="Add new payment method"
+                        maxLength={40}
+                      />
                     </FormField>
                     <FormField label="Payment Status">
-                      <select
+                      <AddableSelect
                         value={paymentStatus}
-                        onChange={(e) => setPaymentStatus(e.target.value as OnlinePaymentStatus)}
-                        className={selectClass}
-                      >
-                        <option value="Unpaid">Pay Later / Unpaid</option>
-                        <option value="Paid Online">Paid Online</option>
-                      </select>
+                        onChange={(val) => setPaymentStatus(val as OnlinePaymentStatus)}
+                        options={[
+                          { value: 'Unpaid', label: 'Pay Later / Unpaid' },
+                          { value: 'Paid Online', label: 'Paid Online' },
+                        ]}
+                        listKey="online_payment_statuses"
+                        addPlaceholder="New payment status..."
+                        addTitle="Add new payment status"
+                        maxLength={40}
+                      />
                     </FormField>
                     <FormField label="Transaction Reference (if Paid Online)" className="sm:col-span-2">
                       <input

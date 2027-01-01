@@ -125,7 +125,7 @@ service cloud.firestore {
         && isOptStr(data, 'businessType', 60)
         && isOptStr(data, 'registrationNumber', 60)
         && isOptStr(data, 'taxId', 60)
-        && data.currency in ['UGX', 'USD', 'EUR', 'GBP', 'KES', 'CAD', 'AUD', 'ZAR', 'NGN', 'INR']
+        && isReqStr(data, 'currency', 2, 12)
         && isOptStr(data, 'streetAddress', 160)
         && isOptStr(data, 'city', 80)
         && isOptStr(data, 'stateRegion', 80)
@@ -139,7 +139,7 @@ service cloud.firestore {
         && isOptStr(data, 'ownerName', 100)
         && isOptStr(data, 'bankInfo', 160)
         && isOptStr(data, 'invoiceTerms', 200)
-        && data.operatingStatus in ['Open', 'By Appointment', 'Seasonal', 'Closed']
+        && isReqStr(data, 'operatingStatus', 1, 40)
         && data.sampleLoaded is bool
         && (!('openingCashBalance' in data) || isValidNumber(data, 'openingCashBalance', 0, 100000000000))
         && isOptStr(data, 'openingCashDate', 20)
@@ -151,8 +151,8 @@ service cloud.firestore {
       let allowedKeys = [
         'ownerId', 'invoiceNo', 'date', 'customerName', 'itemDescription',
         'category', 'quantity', 'unitPrice', 'unitCost', 'costOfSales',
-        'taxRate', 'subtotal', 'taxAmount', 'total', 'paymentMethod',
-        'status', 'notes', 'createdAt', 'updatedAt'
+        'taxRate', 'subtotal', 'taxAmount', 'total', 'amountPaid', 'balanceDue',
+        'paymentMethod', 'status', 'notes', 'createdAt', 'updatedAt'
       ];
       let requiredKeys = [
         'ownerId', 'invoiceNo', 'date', 'customerName', 'itemDescription',
@@ -178,8 +178,10 @@ service cloud.firestore {
         && isValidNumber(data, 'subtotal', 0, 1000000000)
         && isValidNumber(data, 'taxAmount', 0, 1000000000)
         && isValidNumber(data, 'total', 0, 1000000000)
-        && data.paymentMethod in ['Bank Transfer', 'Card', 'Cash', 'Mobile Money', 'Check']
-        && data.status in ['Paid', 'Pending', 'Overdue']
+        && (!('amountPaid' in data) || isValidNumber(data, 'amountPaid', 0, 1000000000))
+        && (!('balanceDue' in data) || isValidNumber(data, 'balanceDue', 0, 1000000000))
+        && isReqStr(data, 'paymentMethod', 1, 40)
+        && isReqStr(data, 'status', 1, 40)
         && isOptStr(data, 'notes', 300)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -207,8 +209,8 @@ service cloud.firestore {
         && isReqStr(data, 'category', 1, 60)
         && isReqStr(data, 'description', 1, 200)
         && isValidNumber(data, 'amount', 0, 1000000000)
-        && data.paymentMethod in ['Bank Transfer', 'Corporate Card', 'Cash', 'Mobile Money', 'Check']
-        && data.status in ['Paid', 'Pending', 'Scheduled']
+        && isReqStr(data, 'paymentMethod', 1, 40)
+        && isReqStr(data, 'status', 1, 40)
         && isOptStr(data, 'notes', 300)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -269,8 +271,8 @@ service cloud.firestore {
         && isOptStr(data, 'email', 120)
         && isOptStr(data, 'phone', 40)
         && isOptStr(data, 'location', 120)
-        && data.segment in ['Enterprise', 'SMB', 'Retail', 'Partner']
-        && data.status in ['Active', 'Lead', 'Inactive']
+        && isReqStr(data, 'segment', 1, 40)
+        && isReqStr(data, 'status', 1, 40)
         && isOptStr(data, 'notes', 300)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -298,7 +300,7 @@ service cloud.firestore {
         && isOptStr(data, 'phone', 40)
         && isOptStr(data, 'location', 120)
         && isOptStr(data, 'category', 60)
-        && data.status in ['Active', 'Inactive']
+        && isReqStr(data, 'status', 1, 40)
         && isOptStr(data, 'notes', 300)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -326,9 +328,9 @@ service cloud.firestore {
         && isOptStr(data, 'email', 120)
         && isOptStr(data, 'phone', 40)
         && isValidNumber(data, 'payRate', 0, 100000000)
-        && data.payFrequency in ['Monthly', 'Bi-Weekly', 'Hourly']
+        && isReqStr(data, 'payFrequency', 1, 40)
         && isOptStr(data, 'startDate', 20)
-        && data.status in ['Active', 'On Leave', 'Inactive']
+        && isReqStr(data, 'status', 1, 40)
         && isOptStr(data, 'notes', 300)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -362,8 +364,8 @@ service cloud.firestore {
         && isValidNumber(data, 'quantity', 0, 100000000)
         && isValidNumber(data, 'unitCost', 0, 100000000)
         && isValidNumber(data, 'totalCost', 0, 1000000000)
-        && data.paymentMethod in ['Bank Transfer', 'Corporate Card', 'Cash', 'Mobile Money', 'Check']
-        && data.status in ['Received', 'Ordered', 'Cancelled']
+        && isReqStr(data, 'paymentMethod', 1, 40)
+        && isReqStr(data, 'status', 1, 40)
         && isOptStr(data, 'notes', 300)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -374,7 +376,7 @@ service cloud.firestore {
         'ownerId', 'receiptNo', 'date', 'time', 'customerName', 'buyerTin',
         'cashierName', 'cashierRole', 'itemsSummary', 'itemsCount', 'lineItems',
         'subtotal', 'discount', 'vatMode', 'vatAmount', 'total',
-        'amountTendered', 'changeDue', 'paymentMethod', 'paymentRef',
+        'amountTendered', 'changeDue', 'balanceDue', 'paymentMethod', 'paymentRef',
         'momoPhone', 'momoStatus', 'efrisStatus', 'efrisFdn',
         'efrisVerificationCode', 'efrisQrData', 'saleId', 'saleIds',
         'inventoryDeducted', 'status', 'stockRestored', 'stockRestoredAt',
@@ -403,11 +405,12 @@ service cloud.firestore {
         && (!('lineItems' in data) || (data.lineItems is list && data.lineItems.size() <= 200))
         && isValidNumber(data, 'subtotal', 0, 1000000000)
         && isValidNumber(data, 'discount', 0, 1000000000)
-        && data.vatMode in ['Standard 18%', 'Zero-Rated 0%', 'Exempt']
+        && isReqStr(data, 'vatMode', 1, 40)
         && isValidNumber(data, 'vatAmount', 0, 1000000000)
         && isValidNumber(data, 'total', 0, 1000000000)
         && isValidNumber(data, 'amountTendered', 0, 1000000000)
         && isValidNumber(data, 'changeDue', 0, 1000000000)
+        && (!('balanceDue' in data) || isValidNumber(data, 'balanceDue', 0, 1000000000))
         && data.paymentMethod in ['Cash', 'MTN MoMo', 'Airtel Money', 'Bank Transfer', 'Split', 'Credit']
         && isOptStr(data, 'paymentRef', 80)
         && isOptStr(data, 'momoPhone', 30)
@@ -444,9 +447,9 @@ service cloud.firestore {
         && data.ownerId == ownerId
         && isReqStr(data, 'refNo', 1, 40)
         && isReqStr(data, 'date', 4, 20)
-        && data.account in ['Cash Drawer', 'MTN MoMo Wallet', 'Airtel Money Wallet', 'Bank Account']
-        && isOptStr(data, 'counterAccount', 40)
-        && data.entryType in ['Sale In', 'Expense Out', 'Deposit / Float', 'Withdrawal / Drop', 'Transfer', 'Refund Out', 'Shift Close', 'Credit Repayment', 'Capital In']
+        && isReqStr(data, 'account', 1, 60)
+        && isOptStr(data, 'counterAccount', 60)
+        && isReqStr(data, 'entryType', 1, 60)
         && isValidNumber(data, 'amount', 0, 1000000000)
         && data.direction in ['In', 'Out']
         && isReqStr(data, 'description', 1, 200)
@@ -523,7 +526,7 @@ service cloud.firestore {
     function isValidCustomerCredit(data, ownerId) {
       let allowedKeys = [
         'ownerId', 'creditRef', 'date', 'dueDate', 'customerName',
-        'customerPhone', 'receiptId', 'receiptNo', 'itemsSummary',
+        'customerPhone', 'receiptId', 'receiptNo', 'saleId', 'saleIds', 'itemsSummary',
         'originalAmount', 'paidAmount', 'balance', 'status',
         'lastPaymentDate', 'notes', 'createdAt', 'updatedAt'
       ];
@@ -544,6 +547,8 @@ service cloud.firestore {
         && isOptStr(data, 'customerPhone', 40)
         && isOptStr(data, 'receiptId', 128)
         && isOptStr(data, 'receiptNo', 40)
+        && isOptStr(data, 'saleId', 128)
+        && (!('saleIds' in data) || (data.saleIds is list && data.saleIds.size() <= 200))
         && isOptStr(data, 'itemsSummary', 500)
         && isValidNumber(data, 'originalAmount', 0, 1000000000)
         && isValidNumber(data, 'paidAmount', 0, 1000000000)
@@ -579,19 +584,62 @@ service cloud.firestore {
         && isOptStr(data, 'customerPhone', 40)
         && isOptStr(data, 'customerEmail', 120)
         && isOptStr(data, 'deliveryLocation', 120)
-        && data.channel in ['WhatsApp', 'Email', 'TikTok', 'Online Web Form', 'Direct']
+        && isReqStr(data, 'channel', 1, 40)
         && isReqStr(data, 'itemDescription', 1, 200)
         && isValidNumber(data, 'quantity', 0, 100000000)
         && isValidNumber(data, 'unitPrice', 0, 100000000)
         && isValidNumber(data, 'total', 0, 1000000000)
-        && data.status in ['Pending', 'Confirmed', 'Completed', 'Cancelled']
-        && (!('paymentStatus' in data) || data.paymentStatus in ['Unpaid', 'Paid Online', 'Refunded'])
-        && (!('paymentMethod' in data) || data.paymentMethod in ['MTN MoMo', 'Airtel Money', 'Bank Transfer', 'Card', 'None'])
+        && isReqStr(data, 'status', 1, 40)
+        && isOptStr(data, 'paymentStatus', 40)
+        && isOptStr(data, 'paymentMethod', 40)
         && isOptStr(data, 'paymentRef', 50)
         && (!('refundAmount' in data) || isValidNumber(data, 'refundAmount', 0, 1000000000))
         && isOptStr(data, 'refundDate', 20)
         && isOptStr(data, 'refundReason', 300)
         && isOptStr(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidYearClose(data, ownerId, yearId) {
+      let allowedKeys = [
+        'ownerId', 'year', 'periodStart', 'periodEnd', 'timezone',
+        'status', 'revision', 'revenue', 'cogs', 'grossProfit',
+        'expenses', 'netProfit', 'openingStockValue', 'closingStockValue',
+        'openingCashAtHand', 'closingCashAtHand', 'unpaidCustomerDebts',
+        'supplierBalances', 'priorYearDebtCollected', 'closingStockItems',
+        'contentHash', 'closedAtIso', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(allowedKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.year is number
+        && data.year >= 2000
+        && data.year <= 2100
+        && string(data.year) == yearId
+        && isReqStr(data, 'periodStart', 10, 20)
+        && isReqStr(data, 'periodEnd', 10, 20)
+        && data.timezone == 'Africa/Kampala'
+        && data.status in ['Closed', 'Reconciled']
+        && isValidNumber(data, 'revision', 1, 100000)
+        && isValidNumber(data, 'revenue', -100000000000, 100000000000)
+        && isValidNumber(data, 'cogs', -100000000000, 100000000000)
+        && isValidNumber(data, 'grossProfit', -100000000000, 100000000000)
+        && isValidNumber(data, 'expenses', -100000000000, 100000000000)
+        && isValidNumber(data, 'netProfit', -100000000000, 100000000000)
+        && isValidNumber(data, 'openingStockValue', -100000000000, 100000000000)
+        && isValidNumber(data, 'closingStockValue', -100000000000, 100000000000)
+        && isValidNumber(data, 'openingCashAtHand', -100000000000, 100000000000)
+        && isValidNumber(data, 'closingCashAtHand', -100000000000, 100000000000)
+        && isValidNumber(data, 'unpaidCustomerDebts', 0, 100000000000)
+        && isValidNumber(data, 'supplierBalances', 0, 100000000000)
+        && isValidNumber(data, 'priorYearDebtCollected', 0, 100000000000)
+        && data.closingStockItems is list
+        && data.closingStockItems.size() <= 500
+        && isReqStr(data, 'contentHash', 1, 64)
+        && isReqStr(data, 'closedAtIso', 10, 40)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -690,8 +738,11 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'invoiceNo', 'date', 'customerName', 'itemDescription',
               'category', 'quantity', 'unitPrice', 'unitCost', 'costOfSales',
-              'taxRate', 'subtotal', 'taxAmount', 'total', 'paymentMethod',
-              'status', 'notes', 'updatedAt'
+              'taxRate', 'subtotal', 'taxAmount', 'total', 'amountPaid', 'balanceDue',
+              'paymentMethod', 'status', 'notes', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'amountPaid', 'balanceDue', 'status', 'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           );
@@ -935,6 +986,12 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly([
               'receiptNo', 'updatedAt'
             ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'lineItems', 'amountTendered', 'balanceDue', 'status', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'saleId', 'saleIds', 'itemsCount', 'itemsSummary', 'subtotal', 'vatAmount', 'total', 'updatedAt'
+            ])
           );
 
         allow delete: if isValidId(ownerId) && isValidId(receiptId) && canAccessWorkspace(ownerId);
@@ -966,6 +1023,9 @@ service cloud.firestore {
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
               'refNo', 'description', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'amount', 'updatedAt'
             ])
           );
 
@@ -1066,6 +1126,11 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly([
               'receiptNo', 'notes', 'updatedAt'
             ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'date', 'dueDate', 'customerName', 'customerPhone', 'itemsSummary',
+              'originalAmount', 'paidAmount', 'balance', 'status', 'notes',
+              'receiptNo', 'saleId', 'saleIds', 'updatedAt'
+            ])
           );
 
         allow delete: if isValidId(ownerId) && isValidId(creditId) && canAccessWorkspace(ownerId);
@@ -1100,6 +1165,41 @@ service cloud.firestore {
           ]);
 
         allow delete: if isValidId(ownerId) && isValidId(orderId) && canAccessWorkspace(ownerId);
+      }
+
+      // Financial Year Close Snapshots (1 Jan – 31 Dec EAT, deterministic doc ID = YYYY)
+      match /year_closes/{yearId} {
+        allow get: if isValidId(ownerId)
+          && yearId.matches('^[0-9]{4}$')
+          && canAccessWorkspace(ownerId);
+        allow list: if canAccessWorkspace(ownerId) && existing().ownerId == ownerId;
+
+        allow create: if isValidId(ownerId)
+          && yearId.matches('^[0-9]{4}$')
+          && canAccessWorkspace(ownerId)
+          && isValidYearClose(incoming(), ownerId, yearId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(ownerId);
+
+        allow update: if isValidId(ownerId)
+          && yearId.matches('^[0-9]{4}$')
+          && canAccessWorkspace(ownerId)
+          && isValidYearClose(incoming(), ownerId, yearId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().year == existing().year
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'periodEnd', 'status', 'revision', 'revenue', 'cogs', 'grossProfit',
+            'expenses', 'netProfit', 'openingStockValue', 'closingStockValue',
+            'openingCashAtHand', 'closingCashAtHand', 'unpaidCustomerDebts',
+            'supplierBalances', 'priorYearDebtCollected', 'closingStockItems',
+            'contentHash', 'closedAtIso', 'updatedAt'
+          ]);
+
+        // Historical year-close audit snapshots are never deleted
+        allow delete: if false;
       }
     }
   }

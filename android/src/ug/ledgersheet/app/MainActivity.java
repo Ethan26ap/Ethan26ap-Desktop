@@ -29,6 +29,10 @@ public class MainActivity extends Activity {
     private byte[] pendingSave;
     private ValueCallback<Uri[]> pendingPick;
     private volatile int version = 0;
+    private volatile boolean updating = false;
+    private volatile boolean destroyed = false;
+    private volatile String lastUpdateTag = "";
+    private Runnable pendingRestart = null;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -53,28 +57,41 @@ public class MainActivity extends Activity {
     }
 
     private static byte[] read(InputStream in) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buffer = new byte[16384];
-        for (int n; (n = in.read(buffer)) > 0; ) {
-            out.write(buffer, 0, n);
-            if (out.size() > 100 * 1024 * 1024) throw new IOException("Too large");
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[16384];
+            for (int n; (n = in.read(buffer)) > 0; ) {
+                out.write(buffer, 0, n);
+                if (out.size() > 100 * 1024 * 1024) throw new IOException("Downloaded update is too large.");
+            }
+            return out.toByteArray();
+        } finally {
+            try {
+                in.close();
+            } catch (IOException ignored) {
+            }
         }
-        in.close();
-        return out.toByteArray();
     }
 
     private static Map<String, byte[]> unzip(InputStream in) throws IOException {
         Map<String, byte[]> result = new HashMap<String, byte[]>();
         ZipInputStream zip = new ZipInputStream(in);
-        for (ZipEntry e; (e = zip.getNextEntry()) != null; ) {
-            if (e.isDirectory()) continue;
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buffer = new byte[16384];
-            for (int n; (n = zip.read(buffer)) > 0; ) out.write(buffer, 0, n);
-            result.put("/" + e.getName(), out.toByteArray());
+        try {
+            for (ZipEntry e; (e = zip.getNextEntry()) != null; ) {
+                if (e.isDirectory()) continue;
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buffer = new byte[16384];
+                for (int n; (n = zip.read(buffer)) > 0; ) out.write(buffer, 0, n);
+                result.put("/" + e.getName(), out.toByteArray());
+                zip.closeEntry();
+            }
+            return result;
+        } finally {
+            try {
+                zip.close();
+            } catch (IOException ignored) {
+            }
         }
-        zip.close();
-        return result;
     }
 
     // A downloaded update is used if there is one, otherwise the copy inside the APK.
@@ -104,7 +121,7 @@ public class MainActivity extends Activity {
             new Thread() {
                 public void run() {
                     try {
-                        update();
+                        update(false);
                     } catch (Exception ignored) {
                         // Offline: try again later.
                     }
@@ -114,37 +131,156 @@ public class MainActivity extends Activity {
         }
     };
 
-    private static byte[] get(String address) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
-        c.setConnectTimeout(20000);
-        c.setReadTimeout(60000);
-        c.setRequestProperty("User-Agent", "LedgerSheet");
-        if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
-        return read(c.getInputStream());
+    private static int parseVersion(String tag) {
+        if (tag == null) return 0;
+        String clean = tag.trim();
+        if (clean.startsWith("v") || clean.startsWith("V")) clean = clean.substring(1);
+        try {
+            return Integer.parseInt(clean.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
-    private synchronized void update() throws Exception {
+    private static byte[] get(String address) throws IOException {
+        String currentUrl = address;
+        for (int hops = 0; hops < 10; hops++) {
+            if (currentUrl == null || !currentUrl.toLowerCase(Locale.US).startsWith("https://")) {
+                throw new IOException("Update download must use HTTPS.");
+            }
+            HttpURLConnection c = (HttpURLConnection) new URL(currentUrl).openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(60000);
+            c.setRequestProperty("User-Agent", "LedgerSheet");
+            try {
+                int code = c.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String location = c.getHeaderField("Location");
+                    if (location == null || location.length() == 0) {
+                        throw new IOException("Invalid redirect while downloading update.");
+                    }
+                    currentUrl = new URL(new URL(currentUrl), location).toString();
+                    continue;
+                }
+                if (code != 200) throw new IOException("Server returned HTTP " + code + ".");
+                int expected = c.getContentLength();
+                byte[] data = read(c.getInputStream());
+                if (expected > 0 && data.length != expected) {
+                    throw new IOException("Download was incomplete. Please try again.");
+                }
+                return data;
+            } finally {
+                c.disconnect();
+            }
+        }
+        throw new IOException("Too many redirects while downloading update.");
+    }
+
+    private void emitUpdateStatus(final String state, final String message, final String tag) {
+        final JSONObject payload = new JSONObject();
+        try {
+            payload.put("state", state);
+            if (message != null && message.length() > 0) payload.put("message", message);
+            if (tag != null && tag.length() > 0) payload.put("version", tag);
+        } catch (Exception ignored) {
+            return;
+        }
+        final String js = "window.__ledgerOnUpdateStatus && window.__ledgerOnUpdateStatus(" + payload.toString() + ");";
+        runOnUiThread(new Runnable() {
+            public void run() {
+                if (!destroyed && web != null) {
+                    web.evaluateJavascript(js, null);
+                }
+            }
+        });
+    }
+
+    private synchronized boolean update(boolean manual) throws Exception {
         String repo = new String(read(getAssets().open("repo.txt")), "UTF-8").trim();
-        if (repo.length() == 0) return;
+        if (repo.length() == 0) {
+            if (manual) throw new IOException("Update repository is not configured in this build.");
+            return false;
+        }
+        if (manual) {
+            emitUpdateStatus("downloading", "Checking latest GitHub release...", "");
+        }
         JSONObject release = new JSONObject(new String(
                 get("https://api.github.com/repos/" + repo + "/releases/latest"), "UTF-8"));
-        int latest = Integer.parseInt(release.getString("tag_name").replace("v", ""));
-        if (latest <= version) return;
+        String tag = release.optString("tag_name", "");
+        lastUpdateTag = tag;
+        int latest = parseVersion(tag);
+        if (latest <= 0) {
+            throw new IOException("Latest release tag is invalid.");
+        }
+        if (latest <= version) {
+            if (manual) {
+                emitUpdateStatus("up-to-date", "You already have the latest version.", tag);
+            }
+            return false;
+        }
         JSONArray assets = release.getJSONArray("assets");
         for (int i = 0; i < assets.length(); i++) {
             JSONObject a = assets.getJSONObject(i);
             if (!"web.zip".equals(a.getString("name"))) continue;
-            byte[] data = get(a.getString("browser_download_url"));
-            if (!unzip(new ByteArrayInputStream(data)).containsKey("/index.html")) return;
-            File temp = new File(getFilesDir(), "web.zip.tmp");
-            FileOutputStream out = new FileOutputStream(temp);
-            out.write(data);
-            out.close();
-            if (temp.renameTo(new File(getFilesDir(), "web.zip"))) {
-                getSharedPreferences("app", 0).edit().putInt("version", latest).commit();
-                version = latest;
+            String downloadUrl = a.getString("browser_download_url");
+            if (downloadUrl == null || !downloadUrl.toLowerCase(Locale.US).startsWith("https://")) {
+                throw new IOException("Update download URL must use HTTPS.");
             }
+            if (manual) {
+                emitUpdateStatus("downloading", "Downloading " + tag + "...", tag);
+            }
+            byte[] data = get(downloadUrl);
+            File temp = new File(getFilesDir(), "web.zip.tmp");
+            File dest = new File(getFilesDir(), "web.zip");
+            FileOutputStream out = null;
+            ZipFile checkZip = null;
+            try {
+                out = new FileOutputStream(temp);
+                out.write(data);
+                out.flush();
+                try {
+                    out.getFD().sync();
+                } catch (IOException ignored) {
+                }
+                out.close();
+                out = null;
+                checkZip = new ZipFile(temp);
+                ZipEntry indexEntry = checkZip.getEntry("index.html");
+                if (indexEntry == null || indexEntry.isDirectory()) {
+                    throw new IOException("Downloaded web.zip does not contain a valid index.html.");
+                }
+                InputStream indexStream = checkZip.getInputStream(indexEntry);
+                byte[] indexBytes = read(indexStream);
+                if (indexBytes == null || indexBytes.length == 0) {
+                    throw new IOException("index.html inside web.zip is empty or corrupted.");
+                }
+                checkZip.close();
+                checkZip = null;
+                if (!temp.renameTo(dest)) {
+                    throw new IOException("Could not replace the installed web.zip.");
+                }
+            } catch (IOException e) {
+                if (checkZip != null) {
+                    try {
+                        checkZip.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+                if (out != null) {
+                    try {
+                        out.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+                temp.delete();
+                throw e;
+            }
+            getSharedPreferences("app", 0).edit().putInt("version", latest).commit();
+            version = latest;
+            return true;
         }
+        throw new IOException("Latest release does not contain web.zip.");
     }
 
     private static String type(String path) {
@@ -242,6 +378,45 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void updateNow() {
+            synchronized (MainActivity.this) {
+                if (updating) return;
+                updating = true;
+            }
+            new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        boolean installed = update(true);
+                        if (!installed) return;
+                        final String tag = lastUpdateTag;
+                        emitUpdateStatus("installing",
+                                tag.length() > 0 ? "Installing " + tag + " and reloading..." : "Installing update and reloading...",
+                                tag);
+                        final Runnable restart = new Runnable() {
+                            public void run() {
+                                if (!destroyed && !isFinishing() && !isDestroyed()) {
+                                    recreate();
+                                }
+                            }
+                        };
+                        pendingRestart = restart;
+                        handler.postDelayed(restart, 400);
+                    } catch (Exception e) {
+                        String msg = e.getMessage();
+                        if (msg == null || msg.trim().length() == 0) {
+                            msg = "Could not download the update. Please check your connection and try again.";
+                        }
+                        emitUpdateStatus("failed", msg, lastUpdateTag);
+                    } finally {
+                        synchronized (MainActivity.this) {
+                            updating = false;
+                        }
+                    }
+                }
+            }).start();
+        }
     }
 
     @Override
@@ -270,7 +445,12 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        destroyed = true;
         handler.removeCallbacks(updater);
+        if (pendingRestart != null) {
+            handler.removeCallbacks(pendingRestart);
+            pendingRestart = null;
+        }
         web.destroy();
         super.onDestroy();
     }

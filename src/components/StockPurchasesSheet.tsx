@@ -37,10 +37,10 @@ import type {
   PurchaseStatus,
   SupplierRecord,
 } from '../types/workbook';
+import { AddableSelect } from './AddableSelect';
 import {
   FormField,
   inputClass,
-  selectClass,
   SheetHeader,
   StatusText,
   textareaClass,
@@ -391,19 +391,17 @@ export const StockPurchasesSheet: React.FC<StockPurchasesSheetProps> = ({
                   />
                 </FormField>
                 <FormField label="Linked Inventory SKU" required className="sm:col-span-2">
-                  <select
+                  <AddableSelect
                     required
+                    allowCreate={false}
                     value={selectedItemId}
-                    onChange={(e) => handleSelectItem(e.target.value)}
-                    className={selectClass}
-                  >
-                    <option value="">Select stock item to restock...</option>
-                    {inventory.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.sku} — {item.name} ({item.quantity} {item.unit})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => handleSelectItem(val)}
+                    placeholderOption="Type or select stock item to restock..."
+                    options={inventory.map((item) => ({
+                      value: item.id,
+                      label: `${item.sku} — ${item.name} (${item.quantity} ${item.unit})`,
+                    }))}
+                  />
                 </FormField>
 
                 {selectedItem && (
@@ -420,36 +418,28 @@ export const StockPurchasesSheet: React.FC<StockPurchasesSheetProps> = ({
                       />
                     </FormField>
                     <FormField label="Category" required>
-                      <select
+                      <AddableSelect
                         value={category}
-                        onChange={(e) => setCategory(e.target.value)}
-                        className={selectClass}
-                      >
-                        {category && !INVENTORY_CATEGORIES.includes(category) && (
-                          <option value={category}>{category}</option>
-                        )}
-                        {INVENTORY_CATEGORIES.map((cat) => (
-                          <option key={cat} value={cat}>
-                            {cat}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setCategory}
+                        options={INVENTORY_CATEGORIES}
+                        listKey="inventory_categories"
+                        addPlaceholder="New item category..."
+                        addTitle="Add new category"
+                        maxLength={LIMITS.category}
+                        required
+                      />
                     </FormField>
                     <FormField label="Unit" required>
-                      <select
+                      <AddableSelect
                         value={unit}
-                        onChange={(e) => setUnit(e.target.value)}
-                        className={selectClass}
-                      >
-                        {unit && !PRODUCE_UNITS.includes(unit) && (
-                          <option value={unit}>{unit}</option>
-                        )}
-                        {PRODUCE_UNITS.map((u) => (
-                          <option key={u} value={u}>
-                            {u}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setUnit}
+                        options={PRODUCE_UNITS}
+                        listKey="produce_units"
+                        addPlaceholder="e.g. 25kg Sack, Bucket..."
+                        addTitle="Add new unit"
+                        maxLength={LIMITS.unit}
+                        required
+                      />
                     </FormField>
                   </>
                 )}
@@ -497,30 +487,28 @@ export const StockPurchasesSheet: React.FC<StockPurchasesSheetProps> = ({
                 </FormField>
 
                 <FormField label="Payment Method" required>
-                  <select
+                  <AddableSelect
                     value={paymentMethod}
-                    onChange={(e) => setPaymentMethod(e.target.value as ExpensePaymentMethod)}
-                    className={selectClass}
-                  >
-                    {EXPENSE_PAYMENT_METHODS.map((pm) => (
-                      <option key={pm} value={pm}>
-                        {pm}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setPaymentMethod(val as ExpensePaymentMethod)}
+                    options={EXPENSE_PAYMENT_METHODS}
+                    listKey="expense_payment_methods"
+                    addPlaceholder="New payment method..."
+                    addTitle="Add new payment method"
+                    maxLength={40}
+                    required
+                  />
                 </FormField>
                 <FormField label="Purchase Status" required hint="Received updates stock">
-                  <select
+                  <AddableSelect
                     value={status}
-                    onChange={(e) => setStatus(e.target.value as PurchaseStatus)}
-                    className={selectClass}
-                  >
-                    {PURCHASE_STATUSES.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setStatus(val as PurchaseStatus)}
+                    options={PURCHASE_STATUSES}
+                    listKey="purchase_statuses"
+                    addPlaceholder="New purchase status..."
+                    addTitle="Add new purchase status"
+                    maxLength={40}
+                    required
+                  />
                 </FormField>
                 <div className="sm:col-span-2 bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
                   <div>

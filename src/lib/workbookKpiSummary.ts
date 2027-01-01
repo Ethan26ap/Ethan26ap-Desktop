@@ -16,6 +16,13 @@ import {
   computeSupplierAnalytics,
 } from './ledgerAnalytics';
 import { planLedgerAutomation } from './ledgerAutomation';
+import {
+  computeFinancialYearReport,
+  eastAfricaISODate,
+  eastAfricaYear,
+  getFinancialYears,
+  type FinancialYearReport,
+} from './yearClose';
 import type { CurrencyCode, InventoryItem, SheetId, WorkbookData } from '../types/workbook';
 
 export interface KpiSheetRow {
@@ -358,6 +365,7 @@ export interface WorkbookKpiSummary {
   openingCashYear: number;
   closingCashYear: number;
   expenseCategoryBreakdown: ExpenseCategoryRow[];
+  yearReport: FinancialYearReport | null;
   sheetRows: KpiSheetRow[];
   highlights: string[];
 }
@@ -846,25 +854,7 @@ export function filterWorkbookByMonth(data: WorkbookData, monthKey: string | nul
 }
 
 export function getWorkbookYears(data: WorkbookData): string[] {
-  const set = new Set<string>();
-  const addDate = (raw: string | undefined | null) => {
-    const clean = (raw || '').trim();
-    if (/^\d{4}/.test(clean)) {
-      set.add(clean.slice(0, 4));
-    }
-  };
-  for (const s of data.sales) addDate(s.date);
-  for (const p of data.purchases) addDate(p.date);
-  for (const e of data.expenses) addDate(e.date);
-  for (const r of data.posReceipts || []) addDate(r.date);
-  for (const a of data.posAccounts || []) addDate(a.date);
-  for (const c of data.customerCredits || []) addDate(c.date);
-  for (const i of data.inventory) addDate(getInventoryItemCreatedDateISO(i) ?? getInventoryItemDateISO(i));
-
-  const currentYear = new Date().getFullYear().toString();
-  set.add(currentYear);
-
-  return Array.from(set).sort((a, b) => b.localeCompare(a));
+  return getFinancialYears(data);
 }
 
 export function filterWorkbookByYear(data: WorkbookData, year: string | null): WorkbookData {
@@ -1511,31 +1501,42 @@ export function buildWorkbookKpiSummary(
     .filter((p) => p.status === 'Ordered')
     .reduce((sum, p) => sum + (Number(p.totalCost) || 0), 0);
 
-  const currentYearStr = new Date().getFullYear().toString();
+  const currentYearStr = eastAfricaYear();
   const activeYear = selectedYear && selectedYear !== 'all' ? selectedYear : null;
   const isYtd = activeYear ? activeYear === currentYearStr : false;
+
+  const yearReport = activeYear
+    ? computeFinancialYearReport(fullData || data, activeYear, {
+        openingCashBalance,
+        openingCashDate,
+      })
+    : null;
 
   let openingStockValue = stockLeftValue;
   let closingStockValue = stockLeftValue;
   let openingCashYear = dailyCash.openingCashForDay;
   let closingCashYear = cashAtHand;
 
-  if (activeYear) {
-    const prevYear = String(Number(activeYear) - 1);
-    const prevYearDec31 = `${prevYear}-12-31`;
-    const targetDec31 = activeYear === currentYearStr ? localISODate() : `${activeYear}-12-31`;
-
-    const prevSnapshot = buildSelectedDateSnapshot((fullData || data), prevYearDec31, openingCashBalance, openingCashDate);
-    const currentSnapshot = buildSelectedDateSnapshot((fullData || data), targetDec31, openingCashBalance, openingCashDate);
-
-    openingStockValue = prevSnapshot.stockLeftValue;
-    closingStockValue = currentSnapshot.stockLeftValue;
-
-    const prevCash = computeDailyCashAtHand((fullData || data), prevYearDec31, null, openingCashBalance, openingCashDate);
-    const currCash = computeDailyCashAtHand((fullData || data), targetDec31, null, openingCashBalance, openingCashDate);
-
-    openingCashYear = prevCash.cashAtHand;
-    closingCashYear = currCash.cashAtHand;
+  if (yearReport) {
+    openingStockValue = yearReport.openingStockValue;
+    closingStockValue = yearReport.closingStockValue;
+    openingCashYear = yearReport.openingCashAtHand;
+    closingCashYear = yearReport.closingCashAtHand;
+  } else {
+    // All-years fallback still reports EAT-anchored opening/closing
+    const earliestDay = allDates[0] || eastAfricaISODate();
+    const earliestYear = Number(earliestDay.slice(0, 4));
+    const prevDec31 = `${earliestYear - 1}-12-31`;
+    const todayEat = eastAfricaISODate();
+    const openSnap = computeFinancialYearReport(fullData || data, earliestYear, {
+      openingCashBalance,
+      openingCashDate,
+    });
+    const closeCash = computeDailyCashAtHand(fullData || data, todayEat, null, openingCashBalance, openingCashDate);
+    openingStockValue = openSnap.openingStockValue;
+    closingStockValue = stockLeftValue;
+    openingCashYear = computeDailyCashAtHand(fullData || data, prevDec31, null, openingCashBalance, openingCashDate).cashAtHand || (openingCashBalance ?? data.profile?.openingCashBalance ?? 0);
+    closingCashYear = closeCash.cashAtHand;
   }
 
   const expenseCategoryBreakdown = computeExpenseCategoryBreakdown(data.expenses);
@@ -1876,6 +1877,7 @@ export function buildWorkbookKpiSummary(
     openingCashYear,
     closingCashYear,
     expenseCategoryBreakdown,
+    yearReport,
     sheetRows,
     highlights,
   };
@@ -1946,27 +1948,56 @@ export function formatKpiSummaryText(
     `- Customer Concentration: Top-3 ${s.top3CustomerSharePct.toFixed(1)}% (${s.concentrationLevel}, HHI ${Math.round(s.hhi)})`,
     `- Staff: ${s.activeStaffCount}/${s.totalStaffCount} active | Est. Monthly Payroll: ${m(s.monthlyPayroll)}`,
     `- Audit Checks: ${s.auditPassed}/${s.auditTotal} passed (${s.auditCritical} critical, ${s.auditWarnings} warnings) | Pending Automations: ${s.pendingAutomations}`,
-    ...(monthlyRows.length > 0
+    ...(s.yearReport
       ? [
           '',
-          'GROSS PROFIT & NET PROFIT BY MONTH',
-          ...monthlyRows.map(
-            (r) =>
-              `- ${r.label}: Rev ${m(r.revenue)} | COGS ${m(r.cogs)} | GP ${m(r.grossProfit)} (${r.grossMarginPct.toFixed(1)}%) | Exp ${m(r.expenses)} | Net ${m(r.netProfit)} (${r.netMarginPct.toFixed(1)}%)`
-          ),
-          `- Monthly Avg (${monthlyRows.length} mo): GP ${m(
-            monthlyRows.reduce((sum, r) => sum + r.grossProfit, 0) / monthlyRows.length
-          )} | Net ${m(
-            monthlyRows.reduce((sum, r) => sum + r.netProfit, 0) / monthlyRows.length
-          )}`,
+          `FINANCIAL YEAR ROLL-FORWARD (FY ${s.yearReport.year} · ${s.yearReport.periodStart} to ${s.yearReport.periodEnd} EAT)`,
+          `- Period Type: ${s.yearReport.isYtd ? 'Year-to-Date (1 Jan to Today EAT)' : 'Full Financial Year (1 Jan to 31 Dec EAT)'}`,
+          `- Opening Stock (1 Jan, at cost): ${m(s.yearReport.openingStockValue)} (${s.yearReport.openingStockUnits.toLocaleString()} units) — excluded from new purchases/revenue/profit`,
+          `- Closing Stock (${s.yearReport.periodEnd}, at cost): ${m(s.yearReport.closingStockValue)} (${s.yearReport.closingStockUnits.toLocaleString()} units)`,
+          `- Opening Cash at Hand (1 Jan): ${m(s.yearReport.openingCashAtHand)} — excluded from new revenue/profit`,
+          `- Closing Cash at Hand (${s.yearReport.periodEnd}): ${m(s.yearReport.closingCashAtHand)}`,
+          `- Prior-Year Debt Collected (cash only, NOT revenue): ${m(s.yearReport.priorYearDebtCollected)}`,
+          `- Unpaid Customer Debts (carried visible): ${m(s.yearReport.unpaidCustomerDebts)}`,
+          `- Unpaid Supplier Balances (carried visible): ${m(s.yearReport.supplierBalances)}`,
           '',
-          'MONTHLY KPI BREAKDOWN',
-          ...monthlyRows.map(
-            (r) =>
-              `- ${r.label} (${r.invoiceCount} inv): Rev ${m(r.revenue)} | Paid ${m(r.paidRevenue)} | GP ${m(r.grossProfit)} (${r.grossMarginPct.toFixed(1)}%) | Exp ${m(r.expenses)} | Net ${m(r.netProfit)} | Cash at Hand ${m(r.cashAtHand)}`
+          `MONTHLY P&L (FY ${s.yearReport.year} · JAN–DEC EAT)`,
+          ...s.yearReport.months.map(
+            (row) =>
+              `- ${row.label}: Rev ${m(row.revenue)} | COGS ${m(row.cogs)} | GP ${m(row.grossProfit)} (${row.grossMarginPct.toFixed(1)}%) | Exp ${m(row.expenses)} | Net ${m(row.netProfit)} (${row.netMarginPct.toFixed(1)}%)`
           ),
+          `- ${s.yearReport.isYtd ? 'YTD TOTAL' : 'FULL YEAR TOTAL'}: Rev ${m(s.yearReport.revenue)} | COGS ${m(s.yearReport.cogs)} | GP ${m(s.yearReport.grossProfit)} (${s.yearReport.grossMarginPct.toFixed(1)}%) | Exp ${m(s.yearReport.expenses)} | Net ${m(s.yearReport.netProfit)} (${s.yearReport.netMarginPct.toFixed(1)}%)`,
+          ...(s.yearReport.expenseCategoryMatrix.length > 0
+            ? [
+                '',
+                `EXPENSE BREAKDOWN BY CATEGORY (FY ${s.yearReport.year})`,
+                ...s.yearReport.expenseCategoryMatrix.map(
+                  (c) => `- ${c.category}: ${m(c.total)} (${c.percentage.toFixed(1)}%) | ${c.monthly.map((v, i) => `${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][i]}:${Math.round(v)}`).join(' ')}`
+                ),
+              ]
+            : []),
         ]
-      : []),
+      : monthlyRows.length > 0
+        ? [
+            '',
+            'GROSS PROFIT & NET PROFIT BY MONTH',
+            ...monthlyRows.map(
+              (r) =>
+                `- ${r.label}: Rev ${m(r.revenue)} | COGS ${m(r.cogs)} | GP ${m(r.grossProfit)} (${r.grossMarginPct.toFixed(1)}%) | Exp ${m(r.expenses)} | Net ${m(r.netProfit)} (${r.netMarginPct.toFixed(1)}%)`
+            ),
+            `- Monthly Avg (${monthlyRows.length} mo): GP ${m(
+              monthlyRows.reduce((sum, r) => sum + r.grossProfit, 0) / monthlyRows.length
+            )} | Net ${m(
+              monthlyRows.reduce((sum, r) => sum + r.netProfit, 0) / monthlyRows.length
+            )}`,
+            '',
+            'MONTHLY KPI BREAKDOWN',
+            ...monthlyRows.map(
+              (r) =>
+                `- ${r.label} (${r.invoiceCount} inv): Rev ${m(r.revenue)} | Paid ${m(r.paidRevenue)} | GP ${m(r.grossProfit)} (${r.grossMarginPct.toFixed(1)}%) | Exp ${m(r.expenses)} | Net ${m(r.netProfit)} | Cash at Hand ${m(r.cashAtHand)}`
+            ),
+          ]
+        : []),
     ...(dailyRows.length > 0
       ? [
           '',
@@ -1979,6 +2010,12 @@ export function formatKpiSummaryText(
       : []),
     ...(dateSnapshot
       ? [
+          '',
+          `DAILY SUMMARY (${dateSnapshot.date} ONLY)`,
+          `- Daily Revenue (${dateSnapshot.date} only): ${m(dateSnapshot.revenue)} (${dateSnapshot.invoiceCount} sale${dateSnapshot.invoiceCount === 1 ? '' : 's'}, ${m(dateSnapshot.paidRevenue)} paid)`,
+          `- Daily Gross Profit (${dateSnapshot.date} only): ${m(dateSnapshot.grossProfit)} (${dateSnapshot.grossMarginPct.toFixed(1)}% margin, COGS ${m(dateSnapshot.cogs)})`,
+          `- Daily Expenses (${dateSnapshot.date} only): ${m(dateSnapshot.expenses)} (${dateSnapshot.expenseCount} entr${dateSnapshot.expenseCount === 1 ? 'y' : 'ies'}, Paid ${m(dateSnapshot.dayPaidExpenses)})`,
+          `- Daily Net Profit (${dateSnapshot.date} only): ${m(dateSnapshot.netProfit)} (${dateSnapshot.netMarginPct.toFixed(1)}% margin)`,
           '',
           `SELECTED DATE SNAPSHOT (AS OF ${dateSnapshot.date})`,
           `- Total Revenue (as of ${dateSnapshot.date}): ${m(dateSnapshot.revenueAsOfDate)} (${dateSnapshot.invoiceCountAsOfDate} inv, ${m(dateSnapshot.paidRevenueAsOfDate)} paid · on day: ${m(dateSnapshot.revenue)})`,
@@ -2061,14 +2098,49 @@ export function downloadKpiSummaryCsv(
     ['Team', 'Active Staff', s.activeStaffCount, `of ${s.totalStaffCount} total`],
     ['Team', 'Est. Monthly Payroll', s.monthlyPayroll.toFixed(2), ''],
     ['Audit', 'Checks Passed', `${s.auditPassed}/${s.auditTotal}`, `${s.auditCritical} critical, ${s.auditWarnings} warnings`],
-    ...(monthlyRows.length > 0
-      ? monthlyRows.flatMap((r) => [
-          ['Monthly Breakdown', `${r.label} — Revenue`, r.revenue.toFixed(2), `${r.invoiceCount} invoices | Paid ${r.paidRevenue.toFixed(2)} (${r.collectionRatePct.toFixed(1)}%)`],
-          ['Monthly Breakdown', `${r.label} — Gross Profit`, r.grossProfit.toFixed(2), `${r.grossMarginPct.toFixed(1)}% margin | COGS ${r.cogs.toFixed(2)}`],
-          ['Monthly Breakdown', `${r.label} — Expenses`, r.expenses.toFixed(2), `Purchases received ${r.receivedPurchases.toFixed(2)}`],
-          ['Monthly Breakdown', `${r.label} — Net Profit`, r.netProfit.toFixed(2), `${r.netMarginPct.toFixed(1)}% margin | Cash at Hand ${r.cashAtHand.toFixed(2)}`],
-        ])
-      : []),
+    ...(s.yearReport
+      ? [
+          ['Year Roll-Forward', `Financial Year (EAT)`, `FY ${s.yearReport.year}`, `${s.yearReport.periodStart} to ${s.yearReport.periodEnd} (${s.yearReport.isYtd ? 'YTD' : 'Full Year'})`],
+          ['Year Roll-Forward', 'Opening Stock (1 Jan, at cost)', s.yearReport.openingStockValue.toFixed(2), `${s.yearReport.openingStockUnits} units carried from prior 31 Dec (not new purchase/revenue)`],
+          ['Year Roll-Forward', `Closing Stock (${s.yearReport.periodEnd}, at cost)`, s.yearReport.closingStockValue.toFixed(2), `${s.yearReport.closingStockUnits} units`],
+          ['Year Roll-Forward', 'Opening Cash at Hand (1 Jan)', s.yearReport.openingCashAtHand.toFixed(2), 'Carried from prior 31 Dec (not new revenue/profit)'],
+          ['Year Roll-Forward', `Closing Cash at Hand (${s.yearReport.periodEnd})`, s.yearReport.closingCashAtHand.toFixed(2), ''],
+          ['Year Roll-Forward', 'Prior-Year Debt Collected (Cash Only)', s.yearReport.priorYearDebtCollected.toFixed(2), 'Adds cash only, excluded from revenue'],
+          ['Year Roll-Forward', 'Unpaid Customer Debts', s.yearReport.unpaidCustomerDebts.toFixed(2), `${s.yearReport.unpaidCustomerDebtItems.length} open items`],
+          ['Year Roll-Forward', 'Unpaid Supplier Balances', s.yearReport.supplierBalances.toFixed(2), `${s.yearReport.supplierBalanceItems.length} ordered POs`],
+          ...s.yearReport.months.map((row) => [
+            `FY ${s.yearReport!.year} Monthly P&L`,
+            row.label,
+            row.netProfit.toFixed(2),
+            `Rev ${row.revenue.toFixed(2)} | COGS ${row.cogs.toFixed(2)} | GP ${row.grossProfit.toFixed(2)} | Exp ${row.expenses.toFixed(2)}`,
+          ]),
+          [
+            `FY ${s.yearReport.year} Monthly P&L`,
+            s.yearReport.isYtd ? 'YTD Total (1 Jan – Today EAT)' : 'Full Year Total',
+            s.yearReport.netProfit.toFixed(2),
+            `Rev ${s.yearReport.revenue.toFixed(2)} | COGS ${s.yearReport.cogs.toFixed(2)} | GP ${s.yearReport.grossProfit.toFixed(2)} | Exp ${s.yearReport.expenses.toFixed(2)}`,
+          ],
+          ...s.yearReport.expenseCategoryMatrix.map((c) => [
+            `FY ${s.yearReport!.year} Expense Categories`,
+            c.category,
+            c.total.toFixed(2),
+            `${c.percentage.toFixed(1)}% | ${c.monthly.map((v, i) => `${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][i]}:${v.toFixed(2)}`).join(' ')}`,
+          ]),
+          ...s.yearReport.closingStockItems.map((it) => [
+            `FY ${s.yearReport!.year} Closing Stock`,
+            `${it.sku} — ${it.name}`,
+            it.costValue.toFixed(2),
+            `Qty ${it.quantity} ${it.unit} @ ${it.unitCost.toFixed(2)}`,
+          ]),
+        ]
+      : monthlyRows.length > 0
+        ? monthlyRows.flatMap((r) => [
+            ['Monthly Breakdown', `${r.label} — Revenue`, r.revenue.toFixed(2), `${r.invoiceCount} invoices | Paid ${r.paidRevenue.toFixed(2)} (${r.collectionRatePct.toFixed(1)}%)`],
+            ['Monthly Breakdown', `${r.label} — Gross Profit`, r.grossProfit.toFixed(2), `${r.grossMarginPct.toFixed(1)}% margin | COGS ${r.cogs.toFixed(2)}`],
+            ['Monthly Breakdown', `${r.label} — Expenses`, r.expenses.toFixed(2), `Purchases received ${r.receivedPurchases.toFixed(2)}`],
+            ['Monthly Breakdown', `${r.label} — Net Profit`, r.netProfit.toFixed(2), `${r.netMarginPct.toFixed(1)}% margin | Cash at Hand ${r.cashAtHand.toFixed(2)}`],
+          ])
+        : []),
     ...(dailyRows.length > 0
       ? dailyRows.flatMap((r) => [
           ['Daily Breakdown', `${r.date} — Revenue`, r.revenue.toFixed(2), `${r.invoiceCount} invoices | Paid on day ${r.paidRevenue.toFixed(2)} | Paid to date ${r.cashAtHandPaidRevenue.toFixed(2)}`],
@@ -2080,6 +2152,10 @@ export function downloadKpiSummaryCsv(
       : []),
     ...(dateSnapshot
       ? [
+          ['Daily Summary (Selected Date Only)', `${dateSnapshot.date} — Daily Revenue`, dateSnapshot.revenue.toFixed(2), `${dateSnapshot.invoiceCount} sales | Paid ${dateSnapshot.paidRevenue.toFixed(2)} (${dateSnapshot.collectionRatePct.toFixed(1)}%)`],
+          ['Daily Summary (Selected Date Only)', `${dateSnapshot.date} — Daily Gross Profit`, dateSnapshot.grossProfit.toFixed(2), `${dateSnapshot.grossMarginPct.toFixed(1)}% margin | COGS ${dateSnapshot.cogs.toFixed(2)}`],
+          ['Daily Summary (Selected Date Only)', `${dateSnapshot.date} — Daily Expenses`, dateSnapshot.expenses.toFixed(2), `${dateSnapshot.expenseCount} entries | Paid ${dateSnapshot.dayPaidExpenses.toFixed(2)}`],
+          ['Daily Summary (Selected Date Only)', `${dateSnapshot.date} — Daily Net Profit`, dateSnapshot.netProfit.toFixed(2), `${dateSnapshot.netMarginPct.toFixed(1)}% margin`],
           ['Selected Date (As Of)', `${dateSnapshot.date} — Total Revenue (as of date)`, dateSnapshot.revenueAsOfDate.toFixed(2), `${dateSnapshot.invoiceCountAsOfDate} invoices | Paid ${dateSnapshot.paidRevenueAsOfDate.toFixed(2)} | On day ${dateSnapshot.revenue.toFixed(2)}`],
           ['Selected Date (As Of)', `${dateSnapshot.date} — Gross Profit (as of date)`, dateSnapshot.grossProfitAsOfDate.toFixed(2), `${dateSnapshot.grossMarginAsOfDatePct.toFixed(1)}% margin | COGS ${dateSnapshot.cogsAsOfDate.toFixed(2)} | On day ${dateSnapshot.grossProfit.toFixed(2)}`],
           ['Selected Date (As Of)', `${dateSnapshot.date} — Net Profit (as of date)`, dateSnapshot.netProfitAsOfDate.toFixed(2), `${dateSnapshot.netMarginAsOfDatePct.toFixed(1)}% margin | Expenses ${dateSnapshot.expensesAsOfDate.toFixed(2)} | On day ${dateSnapshot.netProfit.toFixed(2)}`],
@@ -2109,6 +2185,12 @@ export function formatSelectedDateKpiText(
   const receivedTotalOnDay = receivedOnDay.reduce((sum, p) => sum + (Number(p.totalCost) || 0), 0);
   return [
     `${businessName} — KPI Summary for ${s.date}`,
+    '',
+    `DAILY SUMMARY (${s.date} ONLY)`,
+    `- Daily Revenue (${s.date} only): ${m(s.revenue)} (${s.invoiceCount} sale${s.invoiceCount === 1 ? '' : 's'}, ${m(s.paidRevenue)} paid, ${s.collectionRatePct.toFixed(1)}% collection)`,
+    `- Daily Gross Profit (${s.date} only): ${m(s.grossProfit)} (${s.grossMarginPct.toFixed(1)}% margin, COGS ${m(s.cogs)})`,
+    `- Daily Expenses (${s.date} only): ${m(s.expenses)} (${s.expenseCount} entr${s.expenseCount === 1 ? 'y' : 'ies'}, Paid ${m(s.dayPaidExpenses)})`,
+    `- Daily Net Profit (${s.date} only): ${m(s.netProfit)} (${s.netMarginPct.toFixed(1)}% margin)`,
     '',
     `AS OF ${s.date}`,
     `- Total Revenue (as of ${s.date}): ${m(s.revenueAsOfDate)} (${s.invoiceCountAsOfDate} inv, ${s.collectionRateAsOfDatePct.toFixed(1)}% paid | On day: ${m(s.revenue)})`,

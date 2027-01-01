@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import {
   BarChart3,
   BookOpen,
+  Briefcase,
   Building2,
   Gauge,
   Globe,
@@ -89,6 +90,7 @@ interface SidebarProps {
   onToggleDesktop: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  isOwner?: boolean;
 }
 
 const EMBLEM_SRC = BRAND_LOGO_SRC;
@@ -244,6 +246,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleDesktop,
   mobileOpen,
   onCloseMobile,
+  isOwner = false,
 }) => {
   const businessName = profile?.businessName || 'Ethan Grain & Produce Store';
   const locationLabel = [profile?.city, profile?.country].filter(Boolean).join(', ') || 'Kampala, Uganda';
@@ -287,6 +290,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
             ? 'warning'
             : 'positive',
     },
+    ...(isOwner
+      ? [
+          {
+            id: 'aiTeam' as SheetId,
+            index: '05',
+            label: 'AI Team',
+            icon: Briefcase,
+            liveText: 'Owner',
+            liveTone: 'neutral' as const,
+          },
+        ]
+      : []),
   ];
 
   const posTabs: SheetTabItem[] = [

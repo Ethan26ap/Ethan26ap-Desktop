@@ -3,7 +3,8 @@ import { Check, Download, Eye, KeyRound, Save } from 'lucide-react';
 import { buildDefaultProfile } from '../lib/sampleData';
 import { CURRENCIES, LIMITS, OPERATING_STATUSES } from '../lib/validation';
 import type { BusinessProfile, CurrencyCode, OperatingStatus } from '../types/workbook';
-import { FormField, inputClass, selectClass, SheetHeader, textareaClass } from './FormPrimitives';
+import { AddableSelect } from './AddableSelect';
+import { FormField, inputClass, SheetHeader, textareaClass } from './FormPrimitives';
 
 interface BusinessProfileSheetProps {
   ownerId: string;
@@ -120,17 +121,15 @@ export const BusinessProfileSheet: React.FC<BusinessProfileSheetProps> = ({
               />
             </FormField>
             <FormField label="Operating Status">
-              <select
+              <AddableSelect
                 value={form.operatingStatus}
-                onChange={(e) => set('operatingStatus', e.target.value as OperatingStatus)}
-                className={selectClass}
-              >
-                {OPERATING_STATUSES.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => set('operatingStatus', val as OperatingStatus)}
+                options={OPERATING_STATUSES}
+                listKey="operating_statuses"
+                addPlaceholder="New operating status..."
+                addTitle="Add new operating status"
+                maxLength={40}
+              />
             </FormField>
             <FormField label="Registration / License No.">
               <input
@@ -281,17 +280,17 @@ export const BusinessProfileSheet: React.FC<BusinessProfileSheetProps> = ({
               />
             </FormField>
             <FormField label="Reporting Currency" required>
-              <select
+              <AddableSelect
                 value={form.currency}
-                onChange={(e) => set('currency', e.target.value as CurrencyCode)}
-                className={selectClass}
-              >
-                {CURRENCIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => set('currency', val as CurrencyCode)}
+                options={CURRENCIES}
+                listKey="currencies"
+                addPlaceholder="e.g. TZS, RWF, SSP"
+                addTitle="Add new currency code"
+                maxLength={12}
+                transformValue={(raw) => raw.toUpperCase()}
+                required
+              />
             </FormField>
             <FormField
               label={`Initial Opening Cash (${form.currency})`}

@@ -26,6 +26,22 @@
   .font-display {
     font-family: var(--font-display);
   }
+
+  button,
+  a,
+  select,
+  input,
+  textarea,
+  [role="button"],
+  [role="option"],
+  [role="tab"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:not(:disabled):active {
+    transform: translateY(0.5px);
+  }
 }
 
 .tabular-nums {
@@ -481,6 +497,8 @@
   .kpi-print-overlay,
   .kpi-print-overlay * {
     visibility: visible;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   .kpi-print-overlay {
     position: absolute !important;
@@ -488,12 +506,41 @@
     padding: 0 !important;
     background: #fff !important;
     display: block !important;
+    overflow: visible !important;
   }
   .kpi-print-card {
     max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
     box-shadow: none !important;
     border: none !important;
     border-radius: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+  }
+  .kpi-print-card .overflow-y-auto,
+  .kpi-print-card .overflow-x-auto,
+  .kpi-print-expand {
+    max-height: none !important;
+    overflow: visible !important;
+    display: block !important;
+  }
+  .kpi-print-card details.kpi-print-expand > div {
+    display: block !important;
+  }
+  .kpi-print-card thead,
+  .kpi-print-card th,
+  .kpi-print-card td {
+    position: static !important;
+  }
+  .kpi-print-card tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+  .kpi-print-card section,
+  .kpi-print-card .kpi-print-section {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
   .no-print {
     display: none !important;

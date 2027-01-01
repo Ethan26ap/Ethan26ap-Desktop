@@ -22,6 +22,7 @@ export type SheetId =
   | 'workspace'
   | 'stores'
   | 'profile'
+  | 'aiTeam'
   | 'updates';
 
 export type CurrencyCode =
@@ -106,6 +107,8 @@ export interface SaleRecord {
   subtotal: number;
   taxAmount: number;
   total: number;
+  amountPaid?: number;
+  balanceDue?: number;
   paymentMethod: SalePaymentMethod;
   status: SaleStatus;
   notes: string;
@@ -235,6 +238,8 @@ export interface PosReceiptLineItem {
   unitPrice: number;
   unitCost?: number;
   stockLeft?: number;
+  amountPaid?: number;
+  balanceDue?: number;
 }
 
 export interface PosReceipt {
@@ -257,6 +262,7 @@ export interface PosReceipt {
   total: number;
   amountTendered: number;
   changeDue: number;
+  balanceDue?: number;
   paymentMethod: PosPaymentMethod;
   paymentRef: string;
   momoPhone: string;
@@ -357,6 +363,8 @@ export interface CustomerCreditRecord {
   customerPhone: string;
   receiptId: string;
   receiptNo: string;
+  saleId?: string;
+  saleIds?: string[];
   itemsSummary: string;
   originalAmount: number;
   paidAmount: number;
@@ -399,6 +407,45 @@ export interface OnlineOrderRecord {
   updatedAt?: Timestamp;
 }
 
+export interface YearCloseStockItem {
+  itemId: string;
+  sku: string;
+  name: string;
+  category: string;
+  unit: string;
+  quantity: number;
+  unitCost: number;
+  costValue: number;
+}
+
+export interface YearCloseRecord {
+  id: string;
+  ownerId: string;
+  year: number;
+  periodStart: string;
+  periodEnd: string;
+  timezone: 'Africa/Kampala';
+  status: 'Closed' | 'Reconciled';
+  revision: number;
+  revenue: number;
+  cogs: number;
+  grossProfit: number;
+  expenses: number;
+  netProfit: number;
+  openingStockValue: number;
+  closingStockValue: number;
+  openingCashAtHand: number;
+  closingCashAtHand: number;
+  unpaidCustomerDebts: number;
+  supplierBalances: number;
+  priorYearDebtCollected: number;
+  closingStockItems: YearCloseStockItem[];
+  contentHash: string;
+  closedAtIso: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
 export interface WorkbookData {
   profile: BusinessProfile | null;
   sales: SaleRecord[];
@@ -413,4 +460,5 @@ export interface WorkbookData {
   posUsers: PosUser[];
   customerCredits: CustomerCreditRecord[];
   onlineOrders: OnlineOrderRecord[];
+  yearCloses?: YearCloseRecord[];
 }

@@ -132,6 +132,11 @@ import { buildDefaultProfile } from './lib/sampleData';
 import { todayISO } from './lib/validation';
 import { computeFinancialRatios, computeLedgerAudit } from './lib/ledgerAnalytics';
 import {
+  eastAfricaYear,
+  ensureAutomaticYearCloses,
+  loadCachedYearCloses,
+} from './lib/yearClose';
+import {
   buildCashierSalaryWhatsAppMessage,
   getCashierSalarySlipKey,
   isEffectedCashierSalaryExpense,
@@ -167,6 +172,7 @@ import {
   upsertOnlineOrder,
   deleteOnlineOrder,
 } from './lib/workbookService';
+import { AiTeamSheet } from './components/AiTeamSheet';
 import type {
   BusinessProfile,
   PosUser,
@@ -197,6 +203,7 @@ const SHEET_LABELS: Record<SheetId, string> = {
   workspace: '☁️ Google Workspace',
   stores: '🗺️ Store Locations & Map',
   profile: 'Business Profile',
+  aiTeam: 'AI Team',
   updates: '🔄 Updates & Sync',
 };
 
@@ -278,6 +285,7 @@ const EMPTY_DATA: WorkbookData = {
   posUsers: [],
   customerCredits: [],
   onlineOrders: [],
+  yearCloses: [],
 };
 
 const INITIAL_SYNC_META: LiveSyncMeta = {
@@ -611,6 +619,101 @@ function WorkbookApp() {
       }
     });
   }, [authReady, user, workspaceOwnerId, dataLoading, workbook.posReceipts]);
+
+  // Automatic Financial Year Close (1 Jan – 31 Dec, East Africa Time)
+  const yearCloseRunningRef = useRef(false);
+  const lastYearCloseSigRef = useRef<string | null>(null);
+  const [onlineRetryTick, setOnlineRetryTick] = useState(0);
+
+  useEffect(() => {
+    const onOnline = () => setOnlineRetryTick((n) => n + 1);
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, []);
+
+  const yearCloseSig = useMemo(() => {
+    if (!authReady || !user || !user.emailVerified || !workspaceOwnerId || dataLoading || !workbook.profile) {
+      return '';
+    }
+    const salesSum = workbook.sales.reduce((s, r) => s + (r.total || 0), 0);
+    const expSum = workbook.expenses.reduce((s, r) => s + (r.amount || 0), 0);
+    const purSum = workbook.purchases.reduce((s, r) => s + (r.totalCost || 0), 0);
+    const invSum = workbook.inventory.reduce((s, r) => s + (r.quantity || 0) * (r.unitCost || 0), 0);
+    const accSum = workbook.posAccounts.reduce((s, r) => s + (r.amount || 0), 0);
+    const credSum = workbook.customerCredits.reduce((s, r) => s + (r.balance || 0), 0);
+    return [
+      workspaceOwnerId,
+      eastAfricaYear(),
+      onlineRetryTick,
+      workbook.profile.openingCashBalance || 0,
+      workbook.profile.openingCashDate || '',
+      workbook.sales.length,
+      Math.round(salesSum),
+      workbook.expenses.length,
+      Math.round(expSum),
+      workbook.purchases.length,
+      Math.round(purSum),
+      workbook.inventory.length,
+      Math.round(invSum),
+      workbook.posAccounts.length,
+      Math.round(accSum),
+      workbook.customerCredits.length,
+      Math.round(credSum),
+    ].join('|');
+  }, [
+    authReady,
+    user,
+    workspaceOwnerId,
+    dataLoading,
+    onlineRetryTick,
+    workbook.profile,
+    workbook.sales,
+    workbook.expenses,
+    workbook.purchases,
+    workbook.inventory,
+    workbook.posAccounts,
+    workbook.customerCredits,
+  ]);
+
+  useEffect(() => {
+    if (!yearCloseSig || !workspaceOwnerId || yearCloseRunningRef.current) return;
+    if (lastYearCloseSigRef.current === yearCloseSig) return;
+
+    // Immediately show any locally cached closed-year records while online check runs
+    const cached = loadCachedYearCloses(workspaceOwnerId);
+    if (cached.length > 0 && (!workbook.yearCloses || workbook.yearCloses.length === 0)) {
+      setWorkbook((prev) =>
+        prev.yearCloses && prev.yearCloses.length > 0 ? prev : { ...prev, yearCloses: cached }
+      );
+    }
+
+    yearCloseRunningRef.current = true;
+    lastYearCloseSigRef.current = yearCloseSig;
+    void ensureAutomaticYearCloses(workspaceOwnerId, workbook, {
+      openingCashBalance: workbook.profile?.openingCashBalance,
+      openingCashDate: workbook.profile?.openingCashDate,
+    })
+      .then((res) => {
+        if (res.records.length === 0) return;
+        setWorkbook((prev) => {
+          const prevKey = (prev.yearCloses || [])
+            .map((r) => `${r.year}:${r.revision}:${r.contentHash}`)
+            .sort()
+            .join('|');
+          const nextKey = res.records
+            .map((r) => `${r.year}:${r.revision}:${r.contentHash}`)
+            .sort()
+            .join('|');
+          return prevKey === nextKey ? prev : { ...prev, yearCloses: res.records };
+        });
+      })
+      .catch(() => {
+        lastYearCloseSigRef.current = null;
+      })
+      .finally(() => {
+        yearCloseRunningRef.current = false;
+      });
+  }, [yearCloseSig, workspaceOwnerId, workbook]);
 
   const autoSalaryRunningRef = useRef(false);
   const lastAutoSalarySigRef = useRef<string | null>(null);
@@ -1253,11 +1356,15 @@ function WorkbookApp() {
     }
   };
 
-  const handleExportExcel = async () => {
+  const handleExportExcel = async (selectedYear?: string) => {
     setExportingExcel(true);
     setBannerError(null);
     try {
-      const filename = await generateAndDownloadExcelWorkbook(workbook, branding.welcomeMessage);
+      const filename = await generateAndDownloadExcelWorkbook(
+        workbook,
+        branding.welcomeMessage,
+        selectedYear
+      );
       setExportedFile(filename);
       window.setTimeout(() => setExportedFile(null), 5000);
     } catch (err) {
@@ -1665,6 +1772,7 @@ function WorkbookApp() {
       <Sidebar
         activeSheet={activeSheet}
         onSelectSheet={setActiveSheet}
+        isOwner={!linkedWorkspace && activeOperator.role === 'Owner'}
         profile={workbook.profile}
         counts={{
           sales: workbook.sales.length,
@@ -1919,7 +2027,7 @@ function WorkbookApp() {
                   onNavigate={setActiveSheet}
                   onLoadSample={handleLoadSample}
                   loadingSample={loadingSample}
-                  onExportExcel={handleExportExcel}
+                  onExportExcel={() => void handleExportExcel()}
                   exportingExcel={exportingExcel}
                   syncMeta={syncMeta}
                   pendingAutomationCount={automationPlan.totalActions}
@@ -2112,6 +2220,8 @@ function WorkbookApp() {
                   profile={workbook.profile}
                   credits={workbook.customerCredits}
                   customers={workbook.customers}
+                  sales={workbook.sales}
+                  posReceipts={workbook.posReceipts}
                   currency={currency}
                   operatorName={activeOperator.name}
                   onCreditAdded={(record, createdProfile) => {
@@ -2121,14 +2231,26 @@ function WorkbookApp() {
                       customerCredits: upsertUniqueById(prev.customerCredits, record),
                     }));
                   }}
-                  onRepaymentRecorded={(updatedCredit, accountEntry) => {
-                    setWorkbook((prev) => ({
-                      ...prev,
-                      customerCredits: prev.customerCredits.map((c) =>
-                        c.id === updatedCredit.id ? updatedCredit : c
-                      ),
-                      posAccounts: upsertUniqueById(prev.posAccounts, accountEntry),
-                    }));
+                  onRepaymentRecorded={(updatedCredit, accountEntry, updatedSales, updatedReceipt) => {
+                    setWorkbook((prev) => {
+                      const salesPatch = new Map((updatedSales || []).map((s) => [s.id, s]));
+                      return {
+                        ...prev,
+                        customerCredits: prev.customerCredits.map((c) =>
+                          c.id === updatedCredit.id ? updatedCredit : c
+                        ),
+                        posAccounts: upsertUniqueById(prev.posAccounts, accountEntry),
+                        sales:
+                          salesPatch.size > 0
+                            ? prev.sales.map((s) => salesPatch.get(s.id) ?? s)
+                            : prev.sales,
+                        posReceipts: updatedReceipt
+                          ? prev.posReceipts.map((r) =>
+                              r.id === updatedReceipt.id ? updatedReceipt : r
+                            )
+                          : prev.posReceipts,
+                      };
+                    });
                   }}
                   onCreditDeleted={(id) => {
                     setWorkbook((prev) => ({
@@ -2185,17 +2307,30 @@ function WorkbookApp() {
                   currency={currency}
                   profile={workbook.profile}
                   posReceipts={workbook.posReceipts}
-                  onSave={async (input, editId) => {
-                    const { record, createdProfile } = await upsertSale(
+                  onSave={async (input, editId, creditOptions) => {
+                    const matchedCustomer = workbook.customers.find(
+                      (c) =>
+                        (c.company || c.name).trim().toLowerCase() ===
+                        input.customerName.trim().toLowerCase()
+                    );
+                    const { record, createdProfile, syncedCredit } = await upsertSale(
                       workspaceOwnerId,
                       Boolean(workbook.profile),
                       input,
-                      editId
+                      editId,
+                      {
+                        existingCredits: workbook.customerCredits,
+                        customerPhone: creditOptions?.customerPhone || matchedCustomer?.phone || '',
+                        dueDate: creditOptions?.dueDate,
+                      }
                     );
                     setWorkbook((prev) => ({
                       ...prev,
                       profile: prev.profile || createdProfile,
                       sales: sortSalesByInvoice(upsertUniqueById(prev.sales, record), 'RCP-'),
+                      customerCredits: syncedCredit
+                        ? upsertUniqueById(prev.customerCredits, syncedCredit)
+                        : prev.customerCredits,
                     }));
                     return record;
                   }}
@@ -2757,6 +2892,13 @@ function WorkbookApp() {
                   onSave={handleSaveProfile}
                 />
               )}
+              {activeSheet === 'aiTeam' && (
+                <AiTeamSheet
+                  data={workbook}
+                  isOwner={!linkedWorkspace && activeOperator.role === 'Owner'}
+                  onNavigate={setActiveSheet}
+                />
+              )}
               {activeSheet === 'updates' && (
                 <UpdatesSyncSheet syncMeta={syncMeta} />
               )}
@@ -2814,7 +2956,7 @@ function WorkbookApp() {
         onClose={() => setKpiSummaryOpen(false)}
         data={workbook}
         onNavigate={setActiveSheet}
-        onExportExcel={() => void handleExportExcel()}
+        onExportExcel={(yr) => void handleExportExcel(yr)}
         onOpenAutomation={handleOpenAutomation}
         readOnly={activeOperator.role === 'Cashier'}
         viewerRole={activeOperator.role}

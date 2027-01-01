@@ -14,8 +14,10 @@ import { formatCompactMoney, formatMoney } from '../lib/formatters';
 import { computeLedgerAudit } from '../lib/ledgerAnalytics';
 import type { OfflineSessionUser } from '../lib/offlineAuth';
 import type { ActiveOperatorInfo } from '../lib/operatorAuth';
+import { loadCachedYearCloses } from '../lib/yearClose';
 import type { SheetId, WorkbookData } from '../types/workbook';
 import { AiAssistantChatWidget } from './AiAssistantChatWidget';
+import { AiTeamSheet } from './AiTeamSheet';
 import { CustomersSheet } from './CustomersSheet';
 import { DashboardSheet } from './DashboardSheet';
 import { ExpensesSheet } from './ExpensesSheet';
@@ -47,6 +49,7 @@ const OFFLINE_TABS: SheetId[] = [
   'analytics',
   'operations',
   'audit',
+  'aiTeam',
   'posSummary',
   'onlineOrders',
   'sales',
@@ -76,6 +79,12 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
 
   const currency = workbook.profile?.currency || 'UGX';
   const businessName = workbook.profile?.businessName || DEFAULT_BUSINESS_NAME;
+  const offlineWorkbook = useMemo<WorkbookData>(() => {
+    const ownerId = workbook.profile?.ownerId || session.uid;
+    if (!ownerId || (workbook.yearCloses && workbook.yearCloses.length > 0)) return workbook;
+    const cached = loadCachedYearCloses(ownerId);
+    return cached.length > 0 ? { ...workbook, yearCloses: cached } : workbook;
+  }, [workbook, session.uid]);
 
   const dashboardLiveStats = useMemo(() => {
     const rev = workbook.sales.reduce((s, r) => s + (Number(r.total) || 0), 0);
@@ -118,11 +127,17 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
     );
   };
 
+  const isOwner = !activeOperator || activeOperator.role === 'Owner';
+
   const allowedOfflineTabs = useMemo(() => {
-    if (!activeOperator || activeOperator.role === 'Owner' || activeOperator.role === 'Manager') {
+    if (!activeOperator || activeOperator.role === 'Owner') {
       return OFFLINE_TABS;
     }
+    if (activeOperator.role === 'Manager') {
+      return OFFLINE_TABS.filter((tab) => tab !== 'aiTeam');
+    }
     return OFFLINE_TABS.filter((tab) => {
+      if (tab === 'aiTeam') return false;
       if (tab === 'analytics' || tab === 'audit' || tab === 'expenses') {
         return activeOperator.canViewAccounts;
       }
@@ -152,10 +167,14 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
     setActiveSheet(sheet);
   };
 
-  const handleExportExcel = async () => {
+  const handleExportExcel = async (selectedYear?: string) => {
     setExportingExcel(true);
     try {
-      await generateAndDownloadExcelWorkbook(workbook);
+      await generateAndDownloadExcelWorkbook(
+        offlineWorkbook,
+        undefined,
+        selectedYear
+      );
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Unable to export Excel workbook.');
     } finally {
@@ -178,6 +197,7 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
         <Sidebar
           activeSheet={activeSheet}
           onSelectSheet={handleSelectSheet}
+          isOwner={isOwner}
           profile={workbook.profile}
           counts={{
             sales: workbook.sales.length,
@@ -364,6 +384,14 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
                 onNavigate={handleSelectSheet}
               />
             )}
+            {activeSheet === 'aiTeam' && (
+              <AiTeamSheet
+                data={offlineWorkbook}
+                isOwner={isOwner}
+                onNavigate={handleSelectSheet}
+                readOnly
+              />
+            )}
             {activeSheet === 'posSummary' && (
               <PosSummarySheet data={workbook} currency={currency} />
             )}
@@ -438,9 +466,9 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
       <KpiSummaryModal
         open={kpiSummaryOpen}
         onClose={() => setKpiSummaryOpen(false)}
-        data={workbook}
+        data={offlineWorkbook}
         onNavigate={handleSelectSheet}
-        onExportExcel={() => void handleExportExcel()}
+        onExportExcel={(yr) => void handleExportExcel(yr)}
         onOpenAutomation={() =>
           setNotice('Connect to the internet and sign in online to run automation.')
         }

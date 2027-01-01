@@ -1,9 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	webview2 "github.com/jchv/go-webview2"
@@ -52,6 +55,18 @@ const linkScript = `(() => {
   }, true);
 })();`
 
+const updateBridgeScript = `(() => {
+  window.__ledgerOnUpdateStatus = (status) => {
+    try {
+      window.__ledgerUpdateStatus = status;
+      window.dispatchEvent(new CustomEvent('ledgerUpdateStatus', { detail: status }));
+    } catch {}
+  };
+  window.ledgerDesktop = Object.assign(window.ledgerDesktop || { isDesktop: true }, {
+    updateNow: () => window.ledgerUpdateNow(),
+  });
+})();`
+
 func runWindow(profile string) {
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		DataPath:  profile,
@@ -65,6 +80,25 @@ func runWindow(profile string) {
 		return
 	}
 	defer w.Destroy()
+
+	var windowClosed atomic.Bool
+	var manualUpdating atomic.Bool
+	emitStatus := func(st UpdateStatus) {
+		if windowClosed.Load() {
+			return
+		}
+		payload, err := json.Marshal(st)
+		if err != nil {
+			return
+		}
+		js := "window.__ledgerOnUpdateStatus && window.__ledgerOnUpdateStatus(" + string(payload) + ");"
+		w.Dispatch(func() {
+			if !windowClosed.Load() {
+				w.Eval(js)
+			}
+		})
+	}
+
 	w.Bind("ledgerOpen", func(url string) {
 		for _, scheme := range []string{"https:", "mailto:", "tel:"} {
 			if strings.HasPrefix(url, scheme) {
@@ -73,7 +107,38 @@ func runWindow(profile string) {
 			}
 		}
 	})
+	w.Bind("ledgerUpdateNow", func() {
+		if !manualUpdating.CompareAndSwap(false, true) {
+			return
+		}
+		go func() {
+			defer manualUpdating.Store(false)
+			_, installed, tag, err := performUpdate(int(currentVersion.Load()), emitStatus)
+			if err != nil {
+				emitStatus(UpdateStatus{State: "failed", Message: err.Error(), Version: tag})
+				return
+			}
+			if !installed {
+				return
+			}
+			emitStatus(UpdateStatus{State: "installing", Message: "Installing " + tag + " and restarting...", Version: tag})
+			time.Sleep(400 * time.Millisecond)
+			if windowClosed.Load() {
+				return
+			}
+			restartRequested.Store(true)
+			w.Dispatch(func() {
+				if windowClosed.Load() {
+					return
+				}
+				releasePort()
+				w.Terminate()
+			})
+		}()
+	})
 	w.Init(linkScript)
+	w.Init(updateBridgeScript)
 	w.Navigate(appURL)
 	w.Run()
+	windowClosed.Store(true)
 }

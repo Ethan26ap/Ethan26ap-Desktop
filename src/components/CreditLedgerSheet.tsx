@@ -20,8 +20,11 @@ import type {
   CustomerRecord,
   PosAccountEntry,
   PosAccountType,
+  PosReceipt,
+  SaleRecord,
 } from '../types/workbook';
-import { FormField, inputClass, selectClass } from './FormPrimitives';
+import { AddableSelect } from './AddableSelect';
+import { FormField, inputClass } from './FormPrimitives';
 
 interface CreditLedgerSheetProps {
   ownerId: string;
@@ -29,10 +32,17 @@ interface CreditLedgerSheetProps {
   profile: BusinessProfile | null;
   credits: CustomerCreditRecord[];
   customers: CustomerRecord[];
+  sales?: SaleRecord[];
+  posReceipts?: PosReceipt[];
   currency: CurrencyCode;
   operatorName: string;
   onCreditAdded: (record: CustomerCreditRecord, createdProfile: BusinessProfile | null) => void;
-  onRepaymentRecorded: (updatedCredit: CustomerCreditRecord, accountEntry: PosAccountEntry) => void;
+  onRepaymentRecorded: (
+    updatedCredit: CustomerCreditRecord,
+    accountEntry: PosAccountEntry,
+    updatedSales?: SaleRecord[],
+    updatedReceipt?: PosReceipt | null
+  ) => void;
   onCreditDeleted: (id: string) => void;
 }
 
@@ -42,6 +52,8 @@ export const CreditLedgerSheet: React.FC<CreditLedgerSheetProps> = ({
   profile,
   credits,
   customers,
+  sales = [],
+  posReceipts = [],
   currency,
   operatorName,
   onCreditAdded,
@@ -172,16 +184,21 @@ export const CreditLedgerSheet: React.FC<CreditLedgerSheetProps> = ({
     if (pay <= 0) return;
     setBusyId(repayTarget.id);
     try {
-      const { updatedCredit, accountEntry } = await recordCreditRepayment(
+      const { updatedCredit, accountEntry, updatedSales, updatedReceipt } = await recordCreditRepayment(
         ownerId,
         repayTarget,
         pay,
         repayAccount,
         operatorName,
-        repayRef.trim()
+        repayRef.trim(),
+        { sales, receipts: posReceipts }
       );
-      onRepaymentRecorded(updatedCredit, accountEntry);
-      setNotice(`Recorded repayment of ${formatAmountUG(pay, currency)} into ${repayAccount}.`);
+      onRepaymentRecorded(updatedCredit, accountEntry, updatedSales, updatedReceipt);
+      setNotice(
+        updatedSales.length > 0
+          ? `Recorded repayment of ${formatAmountUG(pay, currency)} into ${repayAccount} — ${updatedSales.length} linked sale item${updatedSales.length === 1 ? '' : 's'} recalculated.`
+          : `Recorded repayment of ${formatAmountUG(pay, currency)} into ${repayAccount}.`
+      );
       setRepayTarget(null);
       setRepayAmount('');
       setRepayRef('');
@@ -296,30 +313,36 @@ export const CreditLedgerSheet: React.FC<CreditLedgerSheetProps> = ({
             <FormField label="Customer Name" required>
               {customerOptions.length > 0 ? (
                 <div className="space-y-1.5">
-                  <select
-                    required={!customCustomerMode}
+                  <AddableSelect
+                    required
                     value={
                       customCustomerMode
-                        ? CUSTOM_CUSTOMER_OPTION
+                        ? customerName
                         : selectedCustomer
                           ? getCustomerLabel(selectedCustomer)
-                          : ''
+                          : customerName
                     }
-                    onChange={(e) => handleSelectCustomer(e.target.value)}
-                    className={selectClass}
-                  >
-                    <option value="">Select customer from Customers...</option>
-                    {customerOptions.map((c) => {
+                    onChange={(val) => handleSelectCustomer(val)}
+                    onAddCustom={(val) => {
+                      setCustomCustomerMode(true);
+                      setCustomerName(val);
+                    }}
+                    options={customerOptions.map((c) => {
                       const label = getCustomerLabel(c);
-                      return (
-                        <option key={c.id} value={label}>
-                          {label}
-                          {c.phone ? ` — ${c.phone}` : ''}
-                        </option>
-                      );
+                      return {
+                        value: label,
+                        label: `${label}${c.phone ? ` — ${c.phone}` : ''}`,
+                      };
                     })}
-                    <option value={CUSTOM_CUSTOMER_OPTION}>Other / Unlisted Customer...</option>
-                  </select>
+                    listKey="sale_customers"
+                    placeholderOption="Select customer from Customers..."
+                    addPlaceholder="e.g. Kalerwe Fresh Kitchen"
+                    addTitle="Add new customer"
+                    maxLength={120}
+                    trailingOptions={[
+                      { value: CUSTOM_CUSTOMER_OPTION, label: 'Other / Unlisted Customer...' },
+                    ]}
+                  />
                   {customCustomerMode && (
                     <input
                       type="text"
@@ -577,17 +600,16 @@ export const CreditLedgerSheet: React.FC<CreditLedgerSheetProps> = ({
                 />
               </FormField>
               <FormField label="Receive Into Account" required>
-                <select
+                <AddableSelect
                   value={repayAccount}
-                  onChange={(e) => setRepayAccount(e.target.value as PosAccountType)}
-                  className={selectClass}
-                >
-                  {POS_ACCOUNTS.map((a) => (
-                    <option key={a.name} value={a.name}>
-                      {a.emoji} {a.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setRepayAccount(val as PosAccountType)}
+                  options={POS_ACCOUNTS.map((a) => ({ value: a.name, label: `${a.emoji} ${a.name}` }))}
+                  listKey="pos_accounts"
+                  addPlaceholder="New account / wallet..."
+                  addTitle="Add new account"
+                  maxLength={60}
+                  required
+                />
               </FormField>
               <FormField label="Reference (optional)">
                 <input

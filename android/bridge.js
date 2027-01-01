@@ -1,5 +1,15 @@
 window.ledgerDesktop = { isDesktop: true };
 (function () {
+  // Shared update interface (matches desktop launcher)
+  window.__ledgerOnUpdateStatus = function (status) {
+    try {
+      window.__ledgerUpdateStatus = status;
+      window.dispatchEvent(new CustomEvent('ledgerUpdateStatus', { detail: status }));
+    } catch (e) {}
+  };
+  if (typeof Android !== 'undefined' && typeof Android.updateNow === 'function') {
+    window.ledgerDesktop.updateNow = function () { Android.updateNow(); };
+  }
   // Printing
   window.print = function () { Android.print(); };
   // Links to other sites open in the phone's browser; Google sign-in cannot run inside the app.

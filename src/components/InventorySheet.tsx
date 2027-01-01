@@ -17,10 +17,10 @@ import type {
   SaleRecord,
   SupplierRecord,
 } from '../types/workbook';
+import { AddableSelect } from './AddableSelect';
 import {
   FormField,
   inputClass,
-  selectClass,
   SheetHeader,
   StatusText,
   textareaClass,
@@ -398,17 +398,16 @@ export const InventorySheet: React.FC<InventorySheetProps> = ({
                 />
               </FormField>
               <FormField label="Category" required>
-                <select
+                <AddableSelect
                   value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  className={selectClass}
-                >
-                  {INVENTORY_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setCategory}
+                  options={INVENTORY_CATEGORIES}
+                  listKey="inventory_categories"
+                  addPlaceholder="New item category..."
+                  addTitle="Add new category"
+                  maxLength={LIMITS.category}
+                  required
+                />
               </FormField>
 
               <FormField label="Supplier" hint="Auto-adds to Suppliers">
@@ -420,21 +419,16 @@ export const InventorySheet: React.FC<InventorySheetProps> = ({
                 />
               </FormField>
               <FormField label="Unit of Measure" required>
-                <input
-                  type="text"
-                  required
-                  list="produce-units"
-                  maxLength={LIMITS.unit}
+                <AddableSelect
                   value={unit}
-                  onChange={(e) => setUnit(e.target.value)}
-                  placeholder="Kg, 50kg Bag, 100kg Bag"
-                  className={inputClass}
+                  onChange={setUnit}
+                  options={PRODUCE_UNITS}
+                  listKey="produce_units"
+                  addPlaceholder="e.g. 25kg Sack, Bucket..."
+                  addTitle="Add new unit of measure"
+                  maxLength={LIMITS.unit}
+                  required
                 />
-                <datalist id="produce-units">
-                  {PRODUCE_UNITS.map((u) => (
-                    <option key={u} value={u} />
-                  ))}
-                </datalist>
               </FormField>
               <FormField label="Quantity on Hand" required>
                 <div className="space-y-1">

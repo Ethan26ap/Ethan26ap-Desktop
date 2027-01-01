@@ -158,6 +158,42 @@ export function deriveInventoryStatus(quantity: number, reorderLevel: number): I
   return 'In Stock';
 }
 
+/**
+ * Computes consistent amountPaid and balanceDue for any sale or POS line item,
+ * guaranteeing 0 <= balanceDue <= total and amountPaid = round2(total - balanceDue).
+ */
+export function resolveSalePaymentBreakdown(
+  total: number,
+  options: {
+    balanceDue?: number | null;
+    amountPaid?: number | null;
+    status?: 'Paid' | 'Pending' | 'Overdue';
+  } = {}
+): { amountPaid: number; balanceDue: number } {
+  const safeTotal = round2(clampNum(total, 0, 1000000000));
+  if (safeTotal <= 0) {
+    return { amountPaid: 0, balanceDue: 0 };
+  }
+  if (typeof options.balanceDue === 'number' && Number.isFinite(options.balanceDue)) {
+    const balanceDue = round2(clampNum(options.balanceDue, 0, safeTotal));
+    return {
+      balanceDue,
+      amountPaid: round2(Math.max(0, safeTotal - balanceDue)),
+    };
+  }
+  if (typeof options.amountPaid === 'number' && Number.isFinite(options.amountPaid)) {
+    const amountPaid = round2(clampNum(options.amountPaid, 0, safeTotal));
+    return {
+      amountPaid,
+      balanceDue: round2(Math.max(0, safeTotal - amountPaid)),
+    };
+  }
+  if (options.status === 'Pending' || options.status === 'Overdue') {
+    return { amountPaid: 0, balanceDue: safeTotal };
+  }
+  return { amountPaid: safeTotal, balanceDue: 0 };
+}
+
 export function makeSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}-${Date.now()}-${rand}`;

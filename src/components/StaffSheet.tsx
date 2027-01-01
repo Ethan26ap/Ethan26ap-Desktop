@@ -15,10 +15,10 @@ import {
   todayISO,
 } from '../lib/validation';
 import type { CurrencyCode, PayFrequency, StaffRecord, StaffStatus } from '../types/workbook';
+import { AddableSelect } from './AddableSelect';
 import {
   FormField,
   inputClass,
-  selectClass,
   SheetHeader,
   StatusText,
   textareaClass,
@@ -228,17 +228,16 @@ export const StaffSheet: React.FC<StaffSheetProps> = ({ staff, currency, onSave,
                 />
               </FormField>
               <FormField label="Department" required>
-                <select
+                <AddableSelect
                   value={department}
-                  onChange={(e) => setDepartment(e.target.value)}
-                  className={selectClass}
-                >
-                  {STAFF_DEPARTMENTS.map((dept) => (
-                    <option key={dept} value={dept}>
-                      {dept}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setDepartment}
+                  options={STAFF_DEPARTMENTS}
+                  listKey="staff_departments"
+                  addPlaceholder="New department..."
+                  addTitle="Add new department"
+                  maxLength={60}
+                  required
+                />
               </FormField>
 
               <FormField label="Email">
@@ -274,17 +273,16 @@ export const StaffSheet: React.FC<StaffSheetProps> = ({ staff, currency, onSave,
                 />
               </FormField>
               <FormField label="Pay Frequency" required>
-                <select
+                <AddableSelect
                   value={payFrequency}
-                  onChange={(e) => setPayFrequency(e.target.value as PayFrequency)}
-                  className={selectClass}
-                >
-                  {PAY_FREQUENCIES.map((freq) => (
-                    <option key={freq} value={freq}>
-                      {freq}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setPayFrequency(val as PayFrequency)}
+                  options={PAY_FREQUENCIES}
+                  listKey="pay_frequencies"
+                  addPlaceholder="New pay frequency..."
+                  addTitle="Add new pay frequency"
+                  maxLength={40}
+                  required
+                />
               </FormField>
 
               <FormField label="Start Date">
@@ -296,17 +294,16 @@ export const StaffSheet: React.FC<StaffSheetProps> = ({ staff, currency, onSave,
                 />
               </FormField>
               <FormField label="Status" required>
-                <select
+                <AddableSelect
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as StaffStatus)}
-                  className={selectClass}
-                >
-                  {STAFF_STATUSES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setStatus(val as StaffStatus)}
+                  options={STAFF_STATUSES}
+                  listKey="staff_statuses"
+                  addPlaceholder="New staff status..."
+                  addTitle="Add new staff status"
+                  maxLength={40}
+                  required
+                />
               </FormField>
               <FormField label="Notes (optional)" className="sm:col-span-2">
                 <textarea

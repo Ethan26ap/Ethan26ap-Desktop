@@ -66,6 +66,7 @@ export interface CartLineInput {
   quantity: number;
   unitPrice: number;
   unitCost?: number;
+  balanceDue?: number;
 }
 
 export interface CheckoutInput {
@@ -377,39 +378,17 @@ export async function completePosCheckout(
   const efrisStatus: EfrisStatus = input.autoFiscalize ? 'Fiscalized' : 'Pending';
 
   const baseStockLeftMap = buildStockLeftByIdMap(currentInventory, currentSales);
-  const lineItems: PosReceiptLineItem[] = input.cart.map((l) => {
-    const resolvedCost = round2(
-      clampNum(
-        typeof l.unitCost === 'number' && Number.isFinite(l.unitCost)
-          ? l.unitCost
-          : Number(l.item.unitCost) || 0,
-        0,
-        1000000000
-      )
-    );
-    const initialLeft = baseStockLeftMap.get(l.item.id) ?? (Number(l.item.quantity) || 0);
-    const stockLeft = round2(clampNum(initialLeft - l.quantity, 0, 100000000));
-    return {
-      itemId: clipStr(l.item.id || '', 128),
-      sku: clipStr(l.item.sku || '', LIMITS.code),
-      name: clipStr(l.item.name || '', LIMITS.name),
-      unit: clipStr(l.item.unit || 'Unit', 40),
-      quantity: round2(clampNum(l.quantity, 0, 1000000)),
-      unitPrice: round2(clampNum(l.unitPrice, 0, 1000000000)),
-      unitCost: resolvedCost,
-      stockLeft,
-    };
-  });
-
   const salePaymentMethod = paymentMethodToSaleMethod(input.paymentMethod);
-  const saleStatus = isCredit ? ('Pending' as const) : ('Paid' as const);
   const saleTaxRate = input.vatMode === 'Standard 18%' ? 18 : 0;
 
   // Create one exact SaleRecord per cart line item so the Sales sheet, Inventory Sold/Left,
-  // and POS Terminal availability all stay perfectly synchronized without double-deducting Inventory.quantity.
+  // Credit & Debtors balances, and POS Terminal availability stay synchronized.
+  const lineItems: PosReceiptLineItem[] = [];
   const saleRecords: SaleRecord[] = [];
   let remainingDiscount = receiptDiscount;
   let remainingVat = receiptVatAmount;
+  let totalPaidNowRaw = 0;
+  let totalBalanceDueRaw = 0;
   const resolvedCustomerName =
     clipStr(input.customerName || 'Walk-in Customer', LIMITS.name) || 'Walk-in Customer';
 
@@ -441,6 +420,34 @@ export async function completePosCheckout(
     );
     const lineCostOfSales = round2(clampNum(safeQty * safeUnitCost, 0, 1000000000));
 
+    const hasExplicitBalance =
+      typeof line.balanceDue === 'number' && Number.isFinite(line.balanceDue);
+    const lineBalanceDue = hasExplicitBalance
+      ? round2(clampNum(line.balanceDue!, 0, lineTotal))
+      : isCredit
+        ? lineTotal
+        : 0;
+    const lineAmountPaid = round2(Math.max(0, lineTotal - lineBalanceDue));
+    totalPaidNowRaw += lineAmountPaid;
+    totalBalanceDueRaw += lineBalanceDue;
+
+    const lineStatus = lineBalanceDue > 0.01 ? ('Pending' as const) : ('Paid' as const);
+    const initialLeft = baseStockLeftMap.get(line.item.id) ?? (Number(line.item.quantity) || 0);
+    const stockLeft = round2(clampNum(initialLeft - line.quantity, 0, 100000000));
+
+    lineItems.push({
+      itemId: clipStr(line.item.id || '', 128),
+      sku: clipStr(line.item.sku || '', LIMITS.code),
+      name: clipStr(line.item.name || '', LIMITS.name),
+      unit: clipStr(line.item.unit || 'Unit', 40),
+      quantity: safeQty,
+      unitPrice: round2(clampNum(line.unitPrice, 0, 1000000000)),
+      unitCost: safeUnitCost,
+      stockLeft,
+      amountPaid: lineAmountPaid,
+      balanceDue: lineBalanceDue,
+    });
+
     saleRecords.push({
       id: lineId,
       ownerId,
@@ -457,14 +464,23 @@ export async function completePosCheckout(
       subtotal: lineSubtotal,
       taxAmount: safeTax,
       total: lineTotal,
+      amountPaid: lineAmountPaid,
+      balanceDue: lineBalanceDue,
       paymentMethod: salePaymentMethod,
-      status: saleStatus,
+      status: lineStatus,
       notes: clipStr(
-        `POS Receipt ${receiptNo} · ${input.paymentMethod} (${paymentRef})${line.item.sku ? ` · ${line.item.sku}` : ''}`,
+        `POS Receipt ${receiptNo} · ${input.paymentMethod} (${paymentRef})${line.item.sku ? ` · ${line.item.sku}` : ''}${
+          lineBalanceDue > 0.01 ? ` · Paid ${formatSimple(lineAmountPaid)} / Owed ${formatSimple(lineBalanceDue)}` : ''
+        }`,
         LIMITS.notes
       ),
     });
   });
+
+  const totalPaidNow = round2(Math.max(0, totalPaidNowRaw));
+  const totalBalanceDue = round2(Math.max(0, totalBalanceDueRaw));
+  const hasAnyCreditBalance = totalBalanceDue > 0.01;
+  const shouldPostAccountEntry = totalPaidNow > 0.01;
 
   const primarySaleId = saleRecords[0]?.id || makeSafeId('sale');
   const allSaleIds = saleRecords.map((s) => s.id);
@@ -485,8 +501,9 @@ export async function completePosCheckout(
     vatMode: input.vatMode,
     vatAmount: receiptVatAmount,
     total: receiptTotal,
-    amountTendered: round2(clampNum(input.amountTendered, 0, 1000000000)),
-    changeDue: round2(clampNum(input.changeDue, 0, 1000000000)),
+    amountTendered: round2(clampNum(hasAnyCreditBalance ? Math.min(input.amountTendered, Math.max(input.amountTendered, totalPaidNow)) : input.amountTendered, 0, 1000000000)),
+    changeDue: round2(clampNum(hasAnyCreditBalance ? Math.max(0, input.amountTendered - totalPaidNow) : input.changeDue, 0, 1000000000)),
+    balanceDue: totalBalanceDue,
     paymentMethod: input.paymentMethod,
     paymentRef,
     momoPhone: clipStr(input.momoPhone || '', 30),
@@ -498,35 +515,54 @@ export async function completePosCheckout(
     saleId: primarySaleId,
     saleIds: allSaleIds,
     inventoryDeducted: false,
-    status: isCredit ? ('Pending' as const) : ('Completed' as const),
+    status: hasAnyCreditBalance ? ('Pending' as const) : ('Completed' as const),
     stockRestored: false,
     notes: clipStr(
-      input.notes || `${input.paymentMethod} checkout · Ref ${paymentRef}${fdn ? ` · FDN ${fdn}` : ''}`,
+      input.notes ||
+        `${input.paymentMethod} checkout · Ref ${paymentRef}${fdn ? ` · FDN ${fdn}` : ''}${
+          hasAnyCreditBalance ? ` · Balance Owed ${formatSimple(totalBalanceDue)}` : ''
+        }`,
       LIMITS.notes
     ),
   };
 
   void netBeforeVat;
 
-  const targetAccount = paymentMethodToAccount(input.paymentMethod);
+  const targetAccount = isCredit ? 'Cash Drawer' : paymentMethodToAccount(input.paymentMethod);
   const accountPayload = {
     refNo: receiptNo,
     date,
     account: targetAccount,
     counterAccount: '',
     entryType: 'Sale In' as PosAccountEntryType,
-    amount: receiptPayload.total,
+    amount: totalPaidNow,
     direction: 'In' as const,
-    description: clipStr(`POS Sale ${receiptNo} — ${receiptPayload.customerName}`, LIMITS.description) || `POS Sale ${receiptNo}`,
+    description:
+      clipStr(
+        `POS Sale ${receiptNo} — ${receiptPayload.customerName}${hasAnyCreditBalance ? ' (Deposit Paid)' : ''}`,
+        LIMITS.description
+      ) || `POS Sale ${receiptNo}`,
     operatorName: receiptPayload.cashierName,
     status: 'Posted' as const,
-    notes: clipStr(`${input.paymentMethod} ref ${paymentRef}${fdn ? ` · EFRIS FDN ${fdn}` : ''}`, LIMITS.notes),
+    notes: clipStr(
+      `${input.paymentMethod} ref ${paymentRef}${fdn ? ` · EFRIS FDN ${fdn}` : ''}${
+        hasAnyCreditBalance ? ` · Remaining credit ${formatSimple(totalBalanceDue)}` : ''
+      }`,
+      LIMITS.notes
+    ),
   };
 
   const creditId = makeSafeId('crd');
   const defaultDue = new Date();
   defaultDue.setDate(defaultDue.getDate() + 14);
   const dueDate = clipStr(input.creditDueDate || localISODate(defaultDue), 20);
+  const owedItemsSummary = clipStr(
+    lineItems
+      .filter((li) => (li.balanceDue ?? 0) > 0.01)
+      .map((li) => `${li.name} (${li.quantity} ${li.unit} · owed ${formatSimple(li.balanceDue ?? 0)})`)
+      .join(', ') || receiptPayload.itemsSummary,
+    500
+  );
   const creditPayload = {
     creditRef: clipStr(`CR-${receiptNo.replace('POS-', '')}`, 40) || 'CR-4001',
     date,
@@ -535,13 +571,20 @@ export async function completePosCheckout(
     customerPhone: clipStr(input.customerPhone || input.momoPhone || '', 40),
     receiptId,
     receiptNo,
-    itemsSummary: receiptPayload.itemsSummary,
+    saleId: primarySaleId,
+    saleIds: allSaleIds,
+    itemsSummary: owedItemsSummary,
     originalAmount: receiptPayload.total,
-    paidAmount: 0,
-    balance: receiptPayload.total,
-    status: 'Open' as CustomerCreditStatus,
-    lastPaymentDate: '',
-    notes: clipStr(`Credit sale via POS ${receiptNo}`, LIMITS.notes),
+    paidAmount: totalPaidNow,
+    balance: totalBalanceDue,
+    status: (totalPaidNow > 0.01 ? 'Partial' : 'Open') as CustomerCreditStatus,
+    lastPaymentDate: totalPaidNow > 0.01 ? date : '',
+    notes: clipStr(
+      totalPaidNow > 0.01
+        ? `Partial payment via POS ${receiptNo} · Paid ${formatSimple(totalPaidNow)}, Owed ${formatSimple(totalBalanceDue)}`
+        : `Credit sale via POS ${receiptNo}`,
+      LIMITS.notes
+    ),
   };
 
   const {
@@ -549,14 +592,27 @@ export async function completePosCheckout(
     saleIds: _omitSaleIds,
     inventoryDeducted: _omitInvDeducted,
     stockRestored: _omitStockRestored,
+    balanceDue: _omitReceiptBalance,
     ...legacyReceiptPayload
   } = receiptPayload;
   void _omitLineItems;
   void _omitSaleIds;
   void _omitInvDeducted;
   void _omitStockRestored;
+  void _omitReceiptBalance;
+
+  const {
+    saleId: _omitCreditSaleId,
+    saleIds: _omitCreditSaleIds,
+    ...legacyCreditPayload
+  } = creditPayload;
+  void _omitCreditSaleId;
+  void _omitCreditSaleIds;
 
   let profileAlreadyExists = hasExistingProfile;
+  let failedStep = '';
+  let failedPath = path;
+  let seqError: unknown = null;
   try {
     profileAlreadyExists = await resolveProfileExists(ownerId, hasExistingProfile);
 
@@ -573,24 +629,34 @@ export async function completePosCheckout(
       });
 
       for (const sRec of saleRecords) {
-        const { id: sId, unitCost: sUnitCost, costOfSales: sCostOfSales, ...coreSalePayload } = sRec;
+        const {
+          id: sId,
+          unitCost: sUnitCost,
+          costOfSales: sCostOfSales,
+          amountPaid: sAmountPaid,
+          balanceDue: sBalanceDue,
+          ...coreSalePayload
+        } = sRec;
         batch.set(doc(db, 'workspaces', ownerId, 'sales', sId), {
           ...coreSalePayload,
           ...(includeExtendedFields && sUnitCost !== undefined ? { unitCost: sUnitCost } : {}),
           ...(includeExtendedFields && sCostOfSales !== undefined ? { costOfSales: sCostOfSales } : {}),
+          ...(includeExtendedFields && sAmountPaid !== undefined ? { amountPaid: sAmountPaid } : {}),
+          ...(includeExtendedFields && sBalanceDue !== undefined ? { balanceDue: sBalanceDue } : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       }
 
-      if (isCredit) {
+      if (hasAnyCreditBalance) {
         batch.set(doc(db, 'workspaces', ownerId, 'customer_credits', creditId), {
           ownerId,
-          ...creditPayload,
+          ...(includeExtendedFields ? creditPayload : legacyCreditPayload),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-      } else {
+      }
+      if (shouldPostAccountEntry) {
         batch.set(doc(db, 'workspaces', ownerId, 'pos_accounts', entryId), {
           ownerId,
           ...accountPayload,
@@ -602,6 +668,105 @@ export async function completePosCheckout(
       // Inventory quantity stays equal to Qty Stocked (aligned with Stock Purchases);
       // the SaleRecord rows written above automatically drive Qty Sold and Left in Stock.
       await commitWrite(batch.commit(), 'POS checkout', { waitForServer: true });
+    };
+
+    const commitCheckoutSequential = async () => {
+      const createdRefs: ReturnType<typeof doc>[] = [];
+      const writeOne = async (
+        stepName: string,
+        docPath: string,
+        ref: ReturnType<typeof doc>,
+        data: Record<string, unknown>
+      ) => {
+        try {
+          await commitWrite(setDoc(ref, data), `POS ${stepName}`, { waitForServer: true });
+          createdRefs.push(ref);
+        } catch (err) {
+          failedStep = stepName;
+          failedPath = docPath;
+          seqError = err;
+          // Roll back any docs already created in this attempt so no partial checkout remains.
+          for (let i = createdRefs.length - 1; i >= 0; i -= 1) {
+            try {
+              await deleteDoc(createdRefs[i]);
+            } catch {
+              // Best-effort rollback; preserve original error.
+            }
+          }
+          throw err;
+        }
+      };
+
+      if (!profileAlreadyExists) {
+        const fallback = sanitizeProfile(
+          ownerId,
+          buildDefaultProfile(ownerId, auth.currentUser?.displayName, auth.currentUser?.email)
+        );
+        await writeOne('workspace', `workspaces/${ownerId}`, doc(db, 'workspaces', ownerId), {
+          ...fallback,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        createdProfile = fallback;
+      }
+
+      await writeOne(
+        'pos_receipts',
+        `workspaces/${ownerId}/pos_receipts/${receiptId}`,
+        doc(db, 'workspaces', ownerId, 'pos_receipts', receiptId),
+        {
+          ownerId,
+          ...receiptPayload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }
+      );
+
+      for (const sRec of saleRecords) {
+        const { id: sId, unitCost: sUnitCost, costOfSales: sCostOfSales, amountPaid: sAmountPaid, balanceDue: sBalanceDue, ...coreSalePayload } = sRec;
+        await writeOne(
+          'sales',
+          `workspaces/${ownerId}/sales/${sId}`,
+          doc(db, 'workspaces', ownerId, 'sales', sId),
+          {
+            ...coreSalePayload,
+            ...(sUnitCost !== undefined ? { unitCost: sUnitCost } : {}),
+            ...(sCostOfSales !== undefined ? { costOfSales: sCostOfSales } : {}),
+            ...(sAmountPaid !== undefined ? { amountPaid: sAmountPaid } : {}),
+            ...(sBalanceDue !== undefined ? { balanceDue: sBalanceDue } : {}),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }
+        );
+      }
+
+      if (hasAnyCreditBalance) {
+        await writeOne(
+          'customer_credits',
+          `workspaces/${ownerId}/customer_credits/${creditId}`,
+          doc(db, 'workspaces', ownerId, 'customer_credits', creditId),
+          {
+            ownerId,
+            ...creditPayload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }
+        );
+      }
+
+      if (shouldPostAccountEntry) {
+        await writeOne(
+          'pos_accounts',
+          `workspaces/${ownerId}/pos_accounts/${entryId}`,
+          doc(db, 'workspaces', ownerId, 'pos_accounts', entryId),
+          {
+            ownerId,
+            ...accountPayload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }
+        );
+      }
     };
 
     try {
@@ -618,10 +783,18 @@ export async function completePosCheckout(
         await commitCheckoutBatch(true);
       } catch (secondErr) {
         if (!isPermissionDeniedError(secondErr)) throw secondErr;
-        // Fallback to the core receipt & sale schema in case the active Firestore
-        // ruleset has not yet propagated the extended optional fields.
-        await commitCheckoutBatch(false);
-        console.warn('POS checkout succeeded using core schema fallback (extended optional fields omitted).');
+        try {
+          // Fallback to the core receipt & sale schema in case the active Firestore
+          // ruleset has not yet propagated the extended optional fields.
+          await commitCheckoutBatch(false);
+          console.warn('POS checkout succeeded using core schema fallback (extended optional fields omitted).');
+        } catch (legacyErr) {
+          if (!isPermissionDeniedError(legacyErr)) throw legacyErr;
+          // Final fallback: write each document individually with rollback on failure so
+          // either a multi-doc writeBatch quirk resolves cleanly or the exact denied doc is surfaced.
+          await commitCheckoutSequential();
+          console.warn('POS checkout succeeded using sequential write fallback.');
+        }
       }
     }
 
@@ -629,8 +802,8 @@ export async function completePosCheckout(
       receipt: { id: receiptId, ownerId, ...receiptPayload },
       sale: saleRecords[0],
       sales: saleRecords,
-      accountEntry: isCredit ? null : { id: entryId, ownerId, ...accountPayload },
-      creditRecord: isCredit ? { id: creditId, ownerId, ...creditPayload } : null,
+      accountEntry: shouldPostAccountEntry ? { id: entryId, ownerId, ...accountPayload } : null,
+      creditRecord: hasAnyCreditBalance ? { id: creditId, ownerId, ...creditPayload } : null,
       updatedInventory: currentInventory,
       createdProfile,
     };
@@ -644,8 +817,8 @@ export async function completePosCheckout(
       if (uid !== ownerId) issues.push('uid_mismatch');
       if (!idRe.test(ownerId)) issues.push('ownerId_invalid');
       if (!idRe.test(receiptId)) issues.push('receiptId_invalid');
-      if (!isCredit && !idRe.test(entryId)) issues.push('entryId_invalid');
-      if (isCredit && !idRe.test(creditId)) issues.push('creditId_invalid');
+      if (shouldPostAccountEntry && !idRe.test(entryId)) issues.push('entryId_invalid');
+      if (hasAnyCreditBalance && !idRe.test(creditId)) issues.push('creditId_invalid');
       saleRecords.forEach((s, i) => {
         if (!idRe.test(s.id)) issues.push(`sale[${i}].id_invalid`);
       });
@@ -669,9 +842,18 @@ export async function completePosCheckout(
         issues.push('token_check_failed');
       }
 
+      const utf8Len = (s: string) => {
+        try {
+          return new TextEncoder().encode(s).length;
+        } catch {
+          return s.length;
+        }
+      };
       const checkStr = (label: string, val: unknown, min: number, max: number) => {
         if (typeof val !== 'string' || val.length < min || val.length > max) {
           issues.push(`${label}(str:${typeof val}:${typeof val === 'string' ? val.length : 'na'})`);
+        } else if (utf8Len(val) > max) {
+          issues.push(`${label}(utf8:${utf8Len(val)}>${max})`);
         }
       };
       const checkNum = (label: string, val: unknown, min: number, max: number) => {
@@ -690,22 +872,27 @@ export async function completePosCheckout(
       checkStr('receipt.cashierRole', receiptPayload.cashierRole, 0, 40);
       checkStr('receipt.itemsSummary', receiptPayload.itemsSummary, 1, 500);
       checkNum('receipt.itemsCount', receiptPayload.itemsCount, 0, 1000000);
+      if (!Array.isArray(receiptPayload.lineItems) || receiptPayload.lineItems.length > 200) {
+        issues.push(`receipt.lineItems(${Array.isArray(receiptPayload.lineItems) ? receiptPayload.lineItems.length : 'na'})`);
+      }
       checkNum('receipt.subtotal', receiptPayload.subtotal, 0, 1000000000);
       checkNum('receipt.discount', receiptPayload.discount, 0, 1000000000);
+      checkStr('receipt.vatMode', receiptPayload.vatMode, 1, 40);
       checkNum('receipt.vatAmount', receiptPayload.vatAmount, 0, 1000000000);
       checkNum('receipt.total', receiptPayload.total, 0, 1000000000);
       checkNum('receipt.amountTendered', receiptPayload.amountTendered, 0, 1000000000);
       checkNum('receipt.changeDue', receiptPayload.changeDue, 0, 1000000000);
+      checkNum('receipt.balanceDue', receiptPayload.balanceDue, 0, 1000000000);
       checkStr('receipt.paymentRef', receiptPayload.paymentRef, 0, 80);
       checkStr('receipt.momoPhone', receiptPayload.momoPhone, 0, 30);
       checkStr('receipt.efrisFdn', receiptPayload.efrisFdn, 0, 40);
       checkStr('receipt.efrisVerificationCode', receiptPayload.efrisVerificationCode, 0, 40);
       checkStr('receipt.efrisQrData', receiptPayload.efrisQrData, 0, 220);
       checkStr('receipt.saleId', receiptPayload.saleId, 0, 128);
-      checkStr('receipt.notes', receiptPayload.notes, 0, 300);
-      if (!['Standard 18%', 'Zero-Rated 0%', 'Exempt'].includes(receiptPayload.vatMode)) {
-        issues.push(`receipt.vatMode(${receiptPayload.vatMode})`);
+      if (!Array.isArray(receiptPayload.saleIds) || receiptPayload.saleIds.length > 200) {
+        issues.push(`receipt.saleIds(${Array.isArray(receiptPayload.saleIds) ? receiptPayload.saleIds.length : 'na'})`);
       }
+      checkStr('receipt.notes', receiptPayload.notes, 0, 300);
       if (!['Cash', 'MTN MoMo', 'Airtel Money', 'Bank Transfer', 'Split', 'Credit'].includes(receiptPayload.paymentMethod)) {
         issues.push(`receipt.paymentMethod(${receiptPayload.paymentMethod})`);
       }
@@ -734,43 +921,66 @@ export async function completePosCheckout(
         checkNum(`sale[${i}].subtotal`, s.subtotal, 0, 1000000000);
         checkNum(`sale[${i}].taxAmount`, s.taxAmount, 0, 1000000000);
         checkNum(`sale[${i}].total`, s.total, 0, 1000000000);
+        if (s.amountPaid !== undefined) checkNum(`sale[${i}].amountPaid`, s.amountPaid, 0, 1000000000);
+        if (s.balanceDue !== undefined) checkNum(`sale[${i}].balanceDue`, s.balanceDue, 0, 1000000000);
+        checkStr(`sale[${i}].paymentMethod`, s.paymentMethod, 1, 40);
+        checkStr(`sale[${i}].status`, s.status, 1, 40);
         checkStr(`sale[${i}].notes`, s.notes, 0, 300);
-        if (!['Bank Transfer', 'Card', 'Cash', 'Mobile Money', 'Check'].includes(s.paymentMethod)) {
-          issues.push(`sale[${i}].paymentMethod(${s.paymentMethod})`);
-        }
-        if (!['Paid', 'Pending', 'Overdue'].includes(s.status)) {
-          issues.push(`sale[${i}].status(${s.status})`);
-        }
       });
 
-      // Full Account / Credit checks
-      if (!isCredit) {
+      // Full Account / Credit checks (matching actual batch writes)
+      if (shouldPostAccountEntry) {
         checkStr('acct.refNo', accountPayload.refNo, 1, 40);
         checkStr('acct.date', accountPayload.date, 4, 20);
-        checkStr('acct.counterAccount', accountPayload.counterAccount, 0, 40);
+        checkStr('acct.account', accountPayload.account, 1, 60);
+        checkStr('acct.counterAccount', accountPayload.counterAccount, 0, 60);
+        checkStr('acct.entryType', accountPayload.entryType, 1, 60);
         checkNum('acct.amount', accountPayload.amount, 0, 1000000000);
         checkStr('acct.description', accountPayload.description, 1, 200);
         checkStr('acct.operatorName', accountPayload.operatorName, 0, 100);
         checkStr('acct.notes', accountPayload.notes, 0, 300);
-        if (!['Cash Drawer', 'MTN MoMo Wallet', 'Airtel Money Wallet', 'Bank Account'].includes(accountPayload.account)) {
-          issues.push(`acct.account(${accountPayload.account})`);
+        if (!['In', 'Out'].includes(accountPayload.direction)) {
+          issues.push(`acct.direction(${accountPayload.direction})`);
         }
-      } else {
+        if (!['Posted', 'Pending', 'Reconciled'].includes(accountPayload.status)) {
+          issues.push(`acct.status(${accountPayload.status})`);
+        }
+      }
+      if (hasAnyCreditBalance) {
         checkStr('credit.creditRef', creditPayload.creditRef, 1, 40);
         checkStr('credit.date', creditPayload.date, 4, 20);
         checkStr('credit.dueDate', creditPayload.dueDate, 0, 20);
         checkStr('credit.customerName', creditPayload.customerName, 1, 120);
+        checkStr('credit.customerPhone', creditPayload.customerPhone, 0, 40);
+        checkStr('credit.receiptId', creditPayload.receiptId, 0, 128);
+        checkStr('credit.receiptNo', creditPayload.receiptNo, 0, 40);
+        checkStr('credit.saleId', creditPayload.saleId, 0, 128);
+        if (!Array.isArray(creditPayload.saleIds) || creditPayload.saleIds.length > 200) {
+          issues.push(`credit.saleIds(${Array.isArray(creditPayload.saleIds) ? creditPayload.saleIds.length : 'na'})`);
+        }
+        checkStr('credit.itemsSummary', creditPayload.itemsSummary, 0, 500);
         checkNum('credit.originalAmount', creditPayload.originalAmount, 0, 1000000000);
         checkNum('credit.paidAmount', creditPayload.paidAmount, 0, 1000000000);
         checkNum('credit.balance', creditPayload.balance, 0, 1000000000);
+        checkStr('credit.lastPaymentDate', creditPayload.lastPaymentDate, 0, 20);
         checkStr('credit.notes', creditPayload.notes, 0, 300);
+        if (!['Open', 'Partial', 'Paid', 'Overdue'].includes(creditPayload.status)) {
+          issues.push(`credit.status(${creditPayload.status})`);
+        }
       }
 
+      if (typeof receiptPayload.inventoryDeducted !== 'boolean') {
+        issues.push(`receipt.inventoryDeducted(${typeof receiptPayload.inventoryDeducted})`);
+      }
+      if (typeof receiptPayload.stockRestored !== 'boolean') {
+        issues.push(`receipt.stockRestored(${typeof receiptPayload.stockRestored})`);
+      }
+      const seqCode = (seqError as { code?: string } | null)?.code || '';
       enrichedError = new Error(
-        `${rawMsg} [diag: pay=${receiptPayload.paymentMethod}, vat=${receiptPayload.vatMode}, lines=${saleRecords.length}, efris=${receiptPayload.efrisStatus}, hasProf=${String(hasExistingProfile)}, ws=${wsStatus}, prov=${provider}, legacyTried=true, issues=${issues.length ? issues.join(',') : 'none'}]`
+        `${rawMsg} [diag: step=${failedStep || 'batch'}, seqCode=${seqCode || 'na'}, pay=${receiptPayload.paymentMethod}, vat=${receiptPayload.vatMode}, lines=${saleRecords.length}, efris=${receiptPayload.efrisStatus}, acct=${String(shouldPostAccountEntry)}, crd=${String(hasAnyCreditBalance)}, hasProf=${String(hasExistingProfile)}, ws=${wsStatus}, prov=${provider}, legacyTried=true, issues=${issues.length ? issues.join(',') : 'none'}]`
       );
     }
-    handleFirestoreError(enrichedError, OperationType.CREATE, path);
+    handleFirestoreError(enrichedError, OperationType.CREATE, failedPath);
   }
 }
 
@@ -1865,8 +2075,17 @@ export async function recordCreditRepayment(
   amount: number,
   account: PosAccountType,
   operatorName: string,
-  paymentRef: string
-): Promise<{ updatedCredit: CustomerCreditRecord; accountEntry: PosAccountEntry }> {
+  paymentRef: string,
+  linkedContext?: {
+    sales?: SaleRecord[];
+    receipts?: PosReceipt[];
+  }
+): Promise<{
+  updatedCredit: CustomerCreditRecord;
+  accountEntry: PosAccountEntry;
+  updatedSales: SaleRecord[];
+  updatedReceipt: PosReceipt | null;
+}> {
   const path = `workspaces/${ownerId}/customer_credits/${credit.id}`;
   const entryId = makeSafeId('acct');
   const cleanPay = round2(clampNum(amount, 0, Math.min(1000000000, Math.max(0, credit.balance))));
@@ -1903,6 +2122,83 @@ export async function recordCreditRepayment(
     notes: cleanNote,
   };
 
+  // Identify linked SaleRecord rows & PosReceipt to recalculate paid / unpaid per item
+  const receiptNoKey = (credit.receiptNo || '').trim().toUpperCase();
+  const explicitSaleIds = new Set<string>(
+    [...(credit.saleIds || []), credit.saleId || '', credit.receiptId || ''].filter(Boolean)
+  );
+  const linkedSales = (linkedContext?.sales || []).filter(
+    (s) =>
+      explicitSaleIds.has(s.id) ||
+      (receiptNoKey && (s.invoiceNo || '').trim().toUpperCase() === receiptNoKey)
+  );
+  const linkedReceipt =
+    (linkedContext?.receipts || []).find(
+      (r) =>
+        (credit.receiptId && r.id === credit.receiptId) ||
+        (receiptNoKey && (r.receiptNo || '').trim().toUpperCase() === receiptNoKey)
+    ) || null;
+
+  // Allocate repayment across unpaid linked sale lines (in order) so every item recalculates accurately
+  let remainingRepay = cleanPay;
+  const updatedSales: SaleRecord[] = [];
+  for (const s of linkedSales) {
+    const sTotal = round2(Math.max(0, Number(s.total) || 0));
+    const currentBal =
+      typeof s.balanceDue === 'number' && Number.isFinite(s.balanceDue)
+        ? round2(clampNum(s.balanceDue, 0, sTotal))
+        : typeof s.amountPaid === 'number' && Number.isFinite(s.amountPaid)
+          ? round2(clampNum(sTotal - s.amountPaid, 0, sTotal))
+          : s.status === 'Paid'
+            ? 0
+            : sTotal;
+    if (currentBal <= 0.01 && nextBalance > 0.01) continue;
+    const applied = nextBalance <= 0.01 ? currentBal : round2(Math.min(currentBal, remainingRepay));
+    if (applied <= 0 && nextBalance > 0.01) continue;
+    remainingRepay = round2(Math.max(0, remainingRepay - applied));
+    const sNextBalance = nextBalance <= 0.01 ? 0 : round2(Math.max(0, currentBal - applied));
+    const sNextPaid = round2(Math.max(0, sTotal - sNextBalance));
+    const sNextStatus: SaleRecord['status'] = sNextBalance <= 0.01 ? 'Paid' : 'Pending';
+    updatedSales.push({
+      ...s,
+      amountPaid: sNextPaid,
+      balanceDue: sNextBalance,
+      status: sNextStatus,
+    });
+  }
+
+  let updatedReceipt: PosReceipt | null = null;
+  if (linkedReceipt) {
+    let remRecRepay = cleanPay;
+    const nextLines = (linkedReceipt.lineItems || []).map((li) => {
+      const liTotal = round2(Math.max(0, (Number(li.quantity) || 0) * (Number(li.unitPrice) || 0)));
+      const liCurBal =
+        typeof li.balanceDue === 'number' && Number.isFinite(li.balanceDue)
+          ? round2(clampNum(li.balanceDue, 0, liTotal))
+          : typeof li.amountPaid === 'number' && Number.isFinite(li.amountPaid)
+            ? round2(clampNum(liTotal - li.amountPaid, 0, liTotal))
+            : linkedReceipt.status === 'Completed'
+              ? 0
+              : liTotal;
+      const applied = nextBalance <= 0.01 ? liCurBal : round2(Math.min(liCurBal, remRecRepay));
+      remRecRepay = round2(Math.max(0, remRecRepay - applied));
+      const liNextBal = nextBalance <= 0.01 ? 0 : round2(Math.max(0, liCurBal - applied));
+      const liNextPaid = round2(Math.max(0, liTotal - liNextBal));
+      return {
+        ...li,
+        amountPaid: liNextPaid,
+        balanceDue: liNextBal,
+      };
+    });
+    updatedReceipt = {
+      ...linkedReceipt,
+      lineItems: linkedReceipt.lineItems ? nextLines : linkedReceipt.lineItems,
+      amountTendered: nextPaid,
+      balanceDue: nextBalance,
+      status: nextBalance <= 0.01 ? 'Completed' : 'Pending',
+    };
+  }
+
   try {
     const batch = writeBatch(db);
     batch.update(doc(db, 'workspaces', ownerId, 'customer_credits', credit.id), {
@@ -1919,6 +2215,23 @@ export async function recordCreditRepayment(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    for (const us of updatedSales) {
+      batch.update(doc(db, 'workspaces', ownerId, 'sales', us.id), {
+        amountPaid: us.amountPaid ?? 0,
+        balanceDue: us.balanceDue ?? 0,
+        status: us.status,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (updatedReceipt) {
+      batch.update(doc(db, 'workspaces', ownerId, 'pos_receipts', updatedReceipt.id), {
+        ...(updatedReceipt.lineItems ? { lineItems: updatedReceipt.lineItems } : {}),
+        amountTendered: updatedReceipt.amountTendered,
+        balanceDue: updatedReceipt.balanceDue ?? 0,
+        status: updatedReceipt.status,
+        updatedAt: serverTimestamp(),
+      });
+    }
     await commitWrite(batch.commit(), 'credit repayment', { waitForServer: true });
 
     return {
@@ -1931,6 +2244,8 @@ export async function recordCreditRepayment(
         notes: cleanNote,
       },
       accountEntry: { id: entryId, ownerId, ...accountPayload },
+      updatedSales,
+      updatedReceipt,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);

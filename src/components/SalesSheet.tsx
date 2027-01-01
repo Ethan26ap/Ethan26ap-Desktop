@@ -16,6 +16,7 @@ import {
 } from '../lib/receiptExport';
 import {
   LIMITS,
+  resolveSalePaymentBreakdown,
   round2,
   SALE_CATEGORIES,
   SALE_PAYMENT_METHODS,
@@ -33,10 +34,10 @@ import type {
   SaleRecord,
   SaleStatus,
 } from '../types/workbook';
+import { AddableSelect } from './AddableSelect';
 import {
   FormField,
   inputClass,
-  selectClass,
   SheetHeader,
   StatusText,
   textareaClass,
@@ -54,7 +55,8 @@ interface SalesSheetProps {
   posReceipts?: PosReceipt[];
   onSave: (
     input: Omit<SaleRecord, 'id' | 'ownerId' | 'subtotal' | 'taxAmount' | 'total' | 'createdAt' | 'updatedAt'>,
-    editId?: string
+    editId?: string,
+    creditOptions?: { dueDate?: string; customerPhone?: string }
   ) => Promise<SaleRecord | void>;
   onDelete: (id: string) => Promise<string | void>;
 }
@@ -174,6 +176,8 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
   const [taxRate, setTaxRate] = useState('0');
   const [paymentMethod, setPaymentMethod] = useState<SalePaymentMethod>('Mobile Money');
   const [status, setStatus] = useState<SaleStatus>('Paid');
+  const [balanceDueInput, setBalanceDueInput] = useState('');
+  const [creditDueDate, setCreditDueDate] = useState('');
   const [notes, setNotes] = useState('');
 
   const availableCategories = useMemo(() => {
@@ -254,6 +258,13 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
   const previewSubtotal = round2(qtyNum * previewUnitPrice);
   const previewTax = round2(previewSubtotal * ((parseFloat(taxRate) || 0) / 100));
   const previewTotal = round2(previewSubtotal + previewTax);
+  const parsedBalanceInput =
+    balanceDueInput.trim() === '' ? undefined : Math.max(0, parseFloat(balanceDueInput) || 0);
+  const { amountPaid: previewAmountPaid, balanceDue: previewBalanceDue } =
+    resolveSalePaymentBreakdown(previewTotal, {
+      balanceDue: parsedBalanceInput,
+      status,
+    });
   const previewCostOfSales = round2(qtyNum * previewUnitCost);
   const previewGrossProfit = round2(previewSubtotal - previewCostOfSales);
   const previewMarginPct =
@@ -332,6 +343,8 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
     setTaxRate('0');
     setPaymentMethod('Mobile Money');
     setStatus('Paid');
+    setBalanceDueInput('');
+    setCreditDueDate('');
     setNotes('');
   };
 
@@ -385,6 +398,13 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
     setTaxRate(String(row.taxRate));
     setPaymentMethod(row.paymentMethod);
     setStatus(row.status);
+    const existingBreakdown = resolveSalePaymentBreakdown(row.total, {
+      balanceDue: row.balanceDue,
+      amountPaid: row.amountPaid,
+      status: row.status,
+    });
+    setBalanceDueInput(String(existingBreakdown.balanceDue));
+    setCreditDueDate('');
     setNotes(row.notes || '');
     setFormOpen(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -401,6 +421,17 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
       const parsedUnitCost = hasCost ? Math.max(0, parseFloat(unitCost) || 0) : undefined;
       const derivedCostOfSales =
         parsedUnitCost !== undefined ? round2(parsedQty * parsedUnitCost) : undefined;
+      const safeTaxRate = parseFloat(taxRate) || 0;
+      const calcSubtotal = round2(parsedQty * parsedUnitPrice);
+      const calcTax = round2(calcSubtotal * (safeTaxRate / 100));
+      const calcTotal = round2(calcSubtotal + calcTax);
+      const { amountPaid: finalAmountPaid, balanceDue: finalBalanceDue } =
+        resolveSalePaymentBreakdown(calcTotal, {
+          balanceDue: parsedBalanceInput,
+          status,
+        });
+      const resolvedStatus: SaleStatus =
+        finalBalanceDue > 0.01 ? (status === 'Overdue' ? 'Overdue' : 'Pending') : 'Paid';
       const saved = await onSave(
         {
           invoiceNo,
@@ -412,16 +443,19 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
           unitPrice: parsedUnitPrice,
           ...(parsedUnitCost !== undefined ? { unitCost: parsedUnitCost } : {}),
           ...(derivedCostOfSales !== undefined ? { costOfSales: derivedCostOfSales } : {}),
-          taxRate: parseFloat(taxRate) || 0,
+          taxRate: safeTaxRate,
           paymentMethod,
-          status,
+          status: resolvedStatus,
+          amountPaid: finalAmountPaid,
+          balanceDue: finalBalanceDue,
           notes,
         },
-        editingId || undefined
+        editingId || undefined,
+        {
+          dueDate: creditDueDate.trim() || undefined,
+          customerPhone: selectedCustomer?.phone || undefined,
+        }
       );
-      const safeTaxRate = parseFloat(taxRate) || 0;
-      const calcSubtotal = round2(parsedQty * parsedUnitPrice);
-      const calcTax = round2(calcSubtotal * (safeTaxRate / 100));
       const resolvedSale: SaleRecord = saved || {
         id: editingId || `tmp-${Date.now()}`,
         ownerId: profile?.ownerId || '',
@@ -437,14 +471,18 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
         taxRate: safeTaxRate,
         subtotal: calcSubtotal,
         taxAmount: calcTax,
-        total: round2(calcSubtotal + calcTax),
+        total: calcTotal,
+        amountPaid: finalAmountPaid,
+        balanceDue: finalBalanceDue,
         paymentMethod,
-        status,
+        status: resolvedStatus,
         notes,
       };
       setLastSavedSale(resolvedSale);
       setNotice(
-        `Sale ${resolvedSale.invoiceNo} saved. Ready to issue a shareable JPEG, PNG, or PDF receipt.`
+        finalBalanceDue > 0.01
+          ? `Sale ${resolvedSale.invoiceNo} saved — Paid ${formatMoney(finalAmountPaid, currency)}, Cash Owed ${formatMoney(finalBalanceDue, currency)} linked to Credit & Debtors.`
+          : `Sale ${resolvedSale.invoiceNo} saved. Ready to issue a shareable JPEG, PNG, or PDF receipt.`
       );
       resetForm(editingId ? sales : [{ invoiceNo } as SaleRecord, ...sales]);
     } finally {
@@ -499,6 +537,8 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
                   { key: 'grossProfit', label: 'Gross Profit' },
                   { key: 'taxRate', label: 'Tax %' },
                   { key: 'total', label: 'Total' },
+                  { key: 'amountPaid', label: 'Amount Paid' },
+                  { key: 'balanceDue', label: 'Cash Owed / Balance' },
                   { key: 'paymentMethod', label: 'Payment Method' },
                   { key: 'status', label: 'Status' },
                   { key: 'notes', label: 'Notes' },
@@ -511,11 +551,18 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
                       : row.quantity > 0
                         ? round2(rowCogs / row.quantity)
                         : 0;
+                  const payBreakdown = resolveSalePaymentBreakdown(row.total, {
+                    balanceDue: row.balanceDue,
+                    amountPaid: row.amountPaid,
+                    status: row.status,
+                  });
                   return {
                     ...row,
                     unitCost: rowUnitCost,
                     costOfSales: rowCogs,
                     grossProfit: round2(row.subtotal - rowCogs),
+                    amountPaid: payBreakdown.amountPaid,
+                    balanceDue: payBreakdown.balanceDue,
                   };
                 })
               )
@@ -603,33 +650,41 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
               <FormField label="Customer Name" required>
                 {customerOptions.length > 0 ? (
                   <div className="space-y-1.5">
-                    <select
+                    <AddableSelect
                       required={!customCustomerMode}
                       value={
                         customCustomerMode
-                          ? CUSTOM_CUSTOMER_OPTION
+                          ? customerName
                           : customerName === WALK_IN_CUSTOMER
                             ? WALK_IN_CUSTOMER
                             : selectedCustomer
                               ? getCustomerLabel(selectedCustomer)
-                              : ''
+                              : customerName
                       }
-                      onChange={(e) => handleSelectCustomerOption(e.target.value)}
-                      className={selectClass}
-                    >
-                      <option value="">Select customer from Customers...</option>
-                      <option value={WALK_IN_CUSTOMER}>{WALK_IN_CUSTOMER}</option>
-                      {customerOptions.map((c) => {
-                        const label = getCustomerLabel(c);
-                        return (
-                          <option key={c.id} value={label}>
-                            {label}
-                            {c.phone ? ` — ${c.phone}` : ''}
-                          </option>
-                        );
-                      })}
-                      <option value={CUSTOM_CUSTOMER_OPTION}>Other / New Customer...</option>
-                    </select>
+                      onChange={(val) => handleSelectCustomerOption(val)}
+                      onAddCustom={(val) => {
+                        setCustomCustomerMode(false);
+                        setCustomerName(val);
+                      }}
+                      options={[
+                        { value: WALK_IN_CUSTOMER, label: WALK_IN_CUSTOMER },
+                        ...customerOptions.map((c) => {
+                          const label = getCustomerLabel(c);
+                          return {
+                            value: label,
+                            label: `${label}${c.phone ? ` — ${c.phone}` : ''}`,
+                          };
+                        }),
+                      ]}
+                      listKey="sale_customers"
+                      placeholderOption="Select customer from Customers..."
+                      addPlaceholder="Enter new customer name..."
+                      addTitle="Add new customer"
+                      maxLength={LIMITS.name}
+                      trailingOptions={[
+                        { value: CUSTOM_CUSTOMER_OPTION, label: 'Other / New Customer...' },
+                      ]}
+                    />
                     {customCustomerMode && (
                       <input
                         type="text"
@@ -663,20 +718,19 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
               </FormField>
               <FormField label="Category" required>
                 <div className="space-y-1">
-                  <select
+                  <AddableSelect
                     value={category}
-                    onChange={(e) => {
-                      setCategory(e.target.value);
+                    onChange={(val) => {
+                      setCategory(val);
                       setCategorySource(null);
                     }}
-                    className={selectClass}
-                  >
-                    {availableCategories.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
+                    options={availableCategories}
+                    listKey="sale_categories"
+                    addPlaceholder="New sales category..."
+                    addTitle="Add new category"
+                    maxLength={LIMITS.category}
+                    required
+                  />
                   {categorySource && (
                     <p className="text-[11px] font-medium text-teal-700">
                       Auto-detected from {categorySource}
@@ -688,27 +742,34 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
               <FormField label="Item or Service Description" required className="sm:col-span-2 lg:col-span-2">
                 {stockedItems.length > 0 ? (
                   <div className="space-y-2">
-                    <select
+                    <AddableSelect
                       required={!customItemMode}
                       value={
                         customItemMode
-                          ? CUSTOM_ITEM_OPTION
+                          ? itemDescription
                           : selectedInventoryItem
                             ? selectedInventoryItem.name
-                            : ''
+                            : itemDescription
                       }
-                      onChange={(e) => handleSelectItemOption(e.target.value)}
-                      className={selectClass}
-                    >
-                      <option value="">Select available item from Inventory...</option>
-                      {stockedItems.map((item) => (
-                        <option key={item.id} value={item.name}>
-                          {item.name} — {getQtyLeft(item)} {item.unit || 'units'} left ·{' '}
-                          {formatMoney(item.sellingPrice, currency)}
-                        </option>
-                      ))}
-                      <option value={CUSTOM_ITEM_OPTION}>Other / Custom Service...</option>
-                    </select>
+                      onChange={(val) => handleSelectItemOption(val)}
+                      onAddCustom={(val) => {
+                        setCustomItemMode(false);
+                        setItemDescription(val);
+                        applyCategoryDetection(val);
+                      }}
+                      options={stockedItems.map((item) => ({
+                        value: item.name,
+                        label: `${item.name} — ${getQtyLeft(item)} ${item.unit || 'units'} left · ${formatMoney(item.sellingPrice, currency)}`,
+                      }))}
+                      listKey="sale_items"
+                      placeholderOption="Select available item from Inventory..."
+                      addPlaceholder="New item or service description..."
+                      addTitle="Add new item or service"
+                      maxLength={LIMITS.description}
+                      trailingOptions={[
+                        { value: CUSTOM_ITEM_OPTION, label: 'Other / Custom Service...' },
+                      ]}
+                    />
 
                     {customItemMode && (
                       <input
@@ -853,33 +914,133 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
                 />
               </FormField>
               <FormField label="Payment Method" required>
-                <select
+                <AddableSelect
                   value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value as SalePaymentMethod)}
-                  className={selectClass}
-                >
-                  {SALE_PAYMENT_METHODS.map((pm) => (
-                    <option key={pm} value={pm}>
-                      {pm}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setPaymentMethod(val as SalePaymentMethod)}
+                  options={SALE_PAYMENT_METHODS}
+                  listKey="sale_payment_methods"
+                  addPlaceholder="New payment method..."
+                  addTitle="Add new payment method"
+                  maxLength={40}
+                  required
+                />
               </FormField>
               <FormField label="Payment Status" required>
-                <select
+                <AddableSelect
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as SaleStatus)}
-                  className={selectClass}
-                >
-                  {SALE_STATUSES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => {
+                    const nextStatus = val as SaleStatus;
+                    setStatus(nextStatus);
+                    if (nextStatus === 'Paid') {
+                      setBalanceDueInput('0');
+                    } else if (
+                      balanceDueInput.trim() === '' ||
+                      (parseFloat(balanceDueInput) || 0) <= 0
+                    ) {
+                      setBalanceDueInput(previewTotal > 0 ? String(previewTotal) : '');
+                    }
+                  }}
+                  options={SALE_STATUSES}
+                  listKey="sale_statuses"
+                  addPlaceholder="New payment status..."
+                  addTitle="Add new payment status"
+                  maxLength={40}
+                  required
+                />
               </FormField>
 
-              <FormField label="Notes (optional)" className="sm:col-span-2 lg:col-span-2">
+              <FormField label={`Cash Owed / Balance Unpaid (${currency})`}>
+                <div className="space-y-1">
+                  <input
+                    type="number"
+                    min="0"
+                    max={previewTotal > 0 ? previewTotal : undefined}
+                    step="0.01"
+                    value={balanceDueInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setBalanceDueInput(val);
+                      const parsed = parseFloat(val) || 0;
+                      if (val.trim() !== '' && parsed > 0.01) {
+                        setStatus((prev) => (prev === 'Overdue' ? 'Overdue' : 'Pending'));
+                      } else if (val.trim() !== '' && parsed <= 0.01) {
+                        setStatus('Paid');
+                      }
+                    }}
+                    placeholder={status === 'Paid' ? '0' : String(previewTotal)}
+                    className={`${inputClass} font-mono tabular-nums ${
+                      previewBalanceDue > 0.01 ? 'border-amber-400 bg-amber-50/40' : ''
+                    }`}
+                  />
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className={previewBalanceDue > 0.01 ? 'text-amber-800 font-medium' : 'text-[#633A1E]'}>
+                      {previewBalanceDue > 0.01
+                        ? 'Linked to Credit & Debtors'
+                        : 'Paid in full'}
+                    </span>
+                    {previewTotal > 0 && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        {previewBalanceDue > 0.01 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBalanceDueInput('0');
+                              setStatus('Paid');
+                            }}
+                            className="text-teal-700 hover:text-teal-900 font-medium underline cursor-pointer"
+                          >
+                            Mark paid
+                          </button>
+                        )}
+                        {previewBalanceDue < previewTotal - 0.01 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBalanceDueInput(String(previewTotal));
+                              setStatus((prev) => (prev === 'Overdue' ? 'Overdue' : 'Pending'));
+                            }}
+                            className="text-amber-800 hover:text-amber-950 font-medium underline cursor-pointer"
+                          >
+                            Full owed
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </FormField>
+
+              <FormField label={`Amount Paid (Auto, ${currency})`}>
+                <div className="space-y-1">
+                  <div className="h-[38px] px-3 rounded-lg border border-emerald-200 bg-emerald-50/70 flex items-center justify-between font-mono tabular-nums text-sm font-bold text-emerald-800">
+                    <span>{formatMoney(previewAmountPaid, currency)}</span>
+                    <span className="text-[10px] font-sans font-semibold uppercase tracking-wide text-emerald-700">
+                      Auto
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#633A1E]">
+                    Total ({formatMoney(previewTotal, currency)}) minus Cash Owed
+                  </p>
+                </div>
+              </FormField>
+
+              {previewBalanceDue > 0.01 && (
+                <FormField label="Credit Due Date (optional)">
+                  <input
+                    type="date"
+                    value={creditDueDate}
+                    onChange={(e) => setCreditDueDate(e.target.value)}
+                    className={`${inputClass} font-mono`}
+                  />
+                </FormField>
+              )}
+
+              <FormField
+                label="Notes (optional)"
+                className={
+                  previewBalanceDue > 0.01 ? 'sm:col-span-1 lg:col-span-1' : 'sm:col-span-2 lg:col-span-2'
+                }
+              >
                 <textarea
                   rows={2}
                   maxLength={LIMITS.notes}
@@ -900,8 +1061,16 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
                   </div>
                 </div>
                 <div className="text-right space-y-0.5 tabular-nums">
+                  <div className="text-[11px] text-emerald-700 font-semibold font-mono">
+                    Paid: {formatMoney(previewAmountPaid, currency)}
+                  </div>
+                  {previewBalanceDue > 0.01 && (
+                    <div className="text-[11px] text-amber-800 font-bold font-mono">
+                      Owed: {formatMoney(previewBalanceDue, currency)}
+                    </div>
+                  )}
                   <div className="text-[11px] text-[#4E2B16]">
-                    Cost of Sales:{' '}
+                    Cost:{' '}
                     <span className="font-mono font-semibold text-[#1C0E05]">
                       {formatMoney(previewCostOfSales, currency)}
                     </span>
@@ -992,6 +1161,7 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
                   <th className="py-2.5 px-4 font-medium text-right whitespace-nowrap">Unit Price</th>
                   <th className="py-2.5 px-4 font-medium text-right whitespace-nowrap">Cost / Profit</th>
                   <th className="py-2.5 px-4 font-medium text-right whitespace-nowrap">Total</th>
+                  <th className="py-2.5 px-4 font-medium text-right whitespace-nowrap">Paid / Owed</th>
                   <th className="py-2.5 px-4 font-medium">Method</th>
                   <th className="py-2.5 px-4 font-medium">Status</th>
                   <th className="py-2.5 px-4 font-medium text-right">Actions</th>
@@ -1001,6 +1171,11 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
                 {filtered.map((row) => {
                   const rowCogs = round2(calculateSaleCOGS(row, inventory, purchases, costLookup));
                   const rowProfit = round2(row.subtotal - rowCogs);
+                  const rowPay = resolveSalePaymentBreakdown(row.total, {
+                    balanceDue: row.balanceDue,
+                    amountPaid: row.amountPaid,
+                    status: row.status,
+                  });
                   return (
                   <tr key={row.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-2.5 px-4 font-mono text-xs font-medium text-[#1C0E05] whitespace-nowrap">
@@ -1036,6 +1211,18 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-[#1C0E05] whitespace-nowrap">
                       {formatMoney(row.total, currency)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                      <div className="text-xs text-emerald-700 font-medium">
+                        {formatMoney(rowPay.amountPaid, currency)}
+                      </div>
+                      {rowPay.balanceDue > 0.01 ? (
+                        <div className="text-[10px] font-bold text-amber-800">
+                          Owed: {formatMoney(rowPay.balanceDue, currency)}
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-[#633A1E]">Cleared</div>
+                      )}
                     </td>
                     <td className="py-2.5 px-4 text-xs text-[#3E200F] whitespace-nowrap">
                       {row.paymentMethod}
