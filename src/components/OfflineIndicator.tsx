@@ -63,7 +63,7 @@ export const OfflineIndicator: React.FC = () => {
     return (
       <div
         role="alert"
-        className="fixed bottom-4 left-4 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-red-50 border border-red-300 shadow-lg text-xs font-semibold text-red-950 max-w-md"
+        className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-red-50 border border-red-300 shadow-lg text-xs font-semibold text-red-950 w-[calc(100vw-2rem)] max-w-md"
       >
         <AlertCircle className="w-4 h-4 text-red-700 shrink-0" />
         <span className="flex-1">{syncError}</span>
@@ -84,7 +84,7 @@ export const OfflineIndicator: React.FC = () => {
       <div
         role="status"
         aria-live="polite"
-        className="fixed bottom-4 left-4 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 shadow-lg text-xs font-semibold text-amber-950"
+        className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 shadow-lg text-xs font-semibold text-amber-950 max-w-[calc(100vw-2rem)]"
       >
         <WifiOff className="w-4 h-4 text-amber-700 shrink-0" />
         <span>
@@ -101,7 +101,7 @@ export const OfflineIndicator: React.FC = () => {
       <div
         role="status"
         aria-live="polite"
-        className="fixed bottom-4 left-4 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-sky-50 border border-sky-300 shadow-lg text-xs font-semibold text-sky-950"
+        className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-sky-50 border border-sky-300 shadow-lg text-xs font-semibold text-sky-950 max-w-[calc(100vw-2rem)]"
       >
         <RefreshCw className="w-4 h-4 text-sky-700 shrink-0 animate-spin" />
         <span>
@@ -116,7 +116,7 @@ export const OfflineIndicator: React.FC = () => {
       <div
         role="status"
         aria-live="polite"
-        className="fixed bottom-4 left-4 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-300 shadow-lg text-xs font-semibold text-emerald-950"
+        className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-300 shadow-lg text-xs font-semibold text-emerald-950 max-w-[calc(100vw-2rem)]"
       >
         <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
         <span>All offline changes synced.</span>
