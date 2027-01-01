@@ -860,10 +860,14 @@ function WorkbookApp() {
       ...chronoPlan.purchaseUpdates.map((u) => `P:${u.id}:${u.newPurchaseNo}:${u.newSku || ''}`),
       ...chronoPlan.posReceiptUpdates.map((u) => `R:${u.id}:${u.newReceiptNo}`),
       ...chronoPlan.saleUpdates.map((u) => `S:${u.id}:${u.newInvoiceNo}`),
-      ...chronoPlan.posAccountUpdates.map((u) => `A:${u.id}:${u.newRefNo}`),
-      ...chronoPlan.creditUpdates.map((u) => `C:${u.id}:${u.newReceiptNo}`),
+      ...chronoPlan.posAccountUpdates.map((u) => `A:${u.id}:${u.newRefNo}:${u.newDescription}`),
+      ...chronoPlan.creditUpdates.map((u) => `C:${u.id}:${u.newCreditRef || ''}:${u.newReceiptNo || ''}`),
+      ...chronoPlan.onlineOrderUpdates.map((u) => `O:${u.id}:${u.newOrderNo}`),
+      ...chronoPlan.customerUpdates.map((u) => `CU:${u.id}:${u.newCode}`),
+      ...chronoPlan.supplierUpdates.map((u) => `SU:${u.id}:${u.newCode}`),
+      ...chronoPlan.staffUpdates.map((u) => `ST:${u.id}:${u.newEmployeeCode}`),
     ].join('|');
-  }, [user, chronoPlan]);
+  }, [user, chronoPlan, workspaceOwnerId]);
 
   useEffect(() => {
     if (!chronoRefSig) {
@@ -2286,6 +2290,10 @@ function WorkbookApp() {
                       editId,
                       {
                         existingCredits: workbook.customerCredits,
+                        existingInvoiceNos: [
+                          ...workbook.sales.filter((s) => s.id !== editId).map((s) => s.invoiceNo),
+                          ...workbook.posReceipts.map((r) => r.receiptNo),
+                        ],
                         customerPhone: creditOptions?.customerPhone || matchedCustomer?.phone || '',
                         dueDate: creditOptions?.dueDate,
                       }
@@ -2425,7 +2433,8 @@ function WorkbookApp() {
                       workspaceOwnerId,
                       Boolean(workbook.profile),
                       input,
-                      editId
+                      editId,
+                      workbook.expenses.filter((r) => r.id !== editId).map((r) => r.refNo)
                     );
                     setWorkbook((prev) => ({
                       ...prev,
@@ -2538,7 +2547,8 @@ function WorkbookApp() {
                       Boolean(workbook.profile),
                       input,
                       editId,
-                      workbook.suppliers || []
+                      workbook.suppliers || [],
+                      workbook.inventory.filter((i) => i.id !== editId).map((i) => i.sku)
                     );
                     setWorkbook((prev) => ({
                       ...prev,
@@ -2597,7 +2607,8 @@ function WorkbookApp() {
                       workspaceOwnerId,
                       Boolean(workbook.profile),
                       input,
-                      editId
+                      editId,
+                      workbook.customers.filter((c) => c.id !== editId).map((c) => c.code)
                     );
                     setWorkbook((prev) => ({
                       ...prev,
@@ -2648,7 +2659,8 @@ function WorkbookApp() {
                       workspaceOwnerId,
                       Boolean(workbook.profile),
                       input,
-                      editId
+                      editId,
+                      (workbook.suppliers || []).filter((s) => s.id !== editId).map((s) => s.code)
                     );
                     setWorkbook((prev) => ({
                       ...prev,
@@ -2690,7 +2702,8 @@ function WorkbookApp() {
                       workspaceOwnerId,
                       Boolean(workbook.profile),
                       input,
-                      editId
+                      editId,
+                      workbook.staff.filter((s) => s.id !== editId).map((s) => s.employeeCode)
                     );
                     setWorkbook((prev) => ({
                       ...prev,
@@ -2719,7 +2732,8 @@ function WorkbookApp() {
                       workspaceOwnerId,
                       Boolean(workbook.profile),
                       input,
-                      editId
+                      editId,
+                      (workbook.onlineOrders || []).filter((o) => o.id !== editId).map((o) => o.orderNo)
                     );
                     setWorkbook((prev) => ({
                       ...prev,
@@ -2751,12 +2765,11 @@ function WorkbookApp() {
                     }));
                   }}
                   onConvertToSale={async (order) => {
-                    const invoiceNo = nextUniqueCode(
-                      workbook.sales.map((s) => s.invoiceNo),
-                      'INV-',
-                      1001,
-                      4
-                    );
+                    const existingInvoicePool = [
+                      ...workbook.sales.map((s) => s.invoiceNo),
+                      ...workbook.posReceipts.map((r) => r.receiptNo),
+                    ];
+                    const invoiceNo = nextUniqueCode(existingInvoicePool, 'RCP-', 1001, 4);
                     const payMethod =
                       order.paymentMethod === 'Bank Transfer'
                         ? 'Bank Transfer'
@@ -2766,21 +2779,31 @@ function WorkbookApp() {
                               order.paymentMethod === 'Airtel Money'
                             ? 'Mobile Money'
                             : 'Cash';
-                    const saleRes = await upsertSale(workspaceOwnerId, Boolean(workbook.profile), {
-                      invoiceNo,
-                      date: todayISO(),
-                      customerName: order.customerName,
-                      itemDescription: order.itemDescription,
-                      category: 'Online Order',
-                      quantity: order.quantity,
-                      unitPrice: order.unitPrice,
-                      taxRate: 0,
-                      paymentMethod: payMethod,
-                      status: order.paymentStatus === 'Paid Online' ? 'Paid' : 'Pending',
-                      notes: `Converted from online order ${order.orderNo} (${order.channel})${
-                        order.paymentRef ? ` · Ref: ${order.paymentRef}` : ''
-                      }`,
-                    });
+                    const saleRes = await upsertSale(
+                      workspaceOwnerId,
+                      Boolean(workbook.profile),
+                      {
+                        invoiceNo,
+                        date: todayISO(),
+                        customerName: order.customerName,
+                        itemDescription: order.itemDescription,
+                        category: 'Online Order',
+                        quantity: order.quantity,
+                        unitPrice: order.unitPrice,
+                        taxRate: 0,
+                        paymentMethod: payMethod,
+                        status: order.paymentStatus === 'Paid Online' ? 'Paid' : 'Pending',
+                        notes: `Converted from online order ${order.orderNo} (${order.channel})${
+                          order.paymentRef ? ` · Ref: ${order.paymentRef}` : ''
+                        }`,
+                      },
+                      undefined,
+                      {
+                        existingCredits: workbook.customerCredits,
+                        existingInvoiceNos: existingInvoicePool,
+                        customerPhone: order.customerPhone || '',
+                      }
+                    );
                     const orderRes = await upsertOnlineOrder(
                       workspaceOwnerId,
                       true,
@@ -2810,6 +2833,9 @@ function WorkbookApp() {
                       ...prev,
                       profile: prev.profile || saleRes.createdProfile,
                       sales: sortSalesByInvoice([saleRes.record, ...prev.sales]),
+                      customerCredits: saleRes.syncedCredit
+                        ? upsertUniqueById(prev.customerCredits, saleRes.syncedCredit)
+                        : prev.customerCredits,
                       onlineOrders: upsertUniqueById(prev.onlineOrders || [], orderRes.record),
                     }));
                   }}
@@ -2825,7 +2851,9 @@ function WorkbookApp() {
                     const { record, createdProfile } = await upsertOnlineOrder(
                       workspaceOwnerId,
                       Boolean(workbook.profile),
-                      draft
+                      draft,
+                      undefined,
+                      (workbook.onlineOrders || []).map((o) => o.orderNo)
                     );
                     setWorkbook((prev) => ({
                       ...prev,
@@ -2973,18 +3001,23 @@ function WorkbookApp() {
           });
         }}
         onAddCapitalInjection={async (input) => {
-          const result = await createAccountEntry(workspaceOwnerId, Boolean(workbook.profile), {
-            refNo: input.refNo,
-            date: input.date,
-            account: input.account,
-            counterAccount: '',
-            entryType: 'Capital In',
-            amount: input.amount,
-            direction: 'In',
-            description: input.description,
-            operatorName: activeOperator.name,
-            notes: input.notes,
-          });
+          const result = await createAccountEntry(
+            workspaceOwnerId,
+            Boolean(workbook.profile),
+            {
+              refNo: input.refNo,
+              date: input.date,
+              account: input.account,
+              counterAccount: '',
+              entryType: 'Capital In',
+              amount: input.amount,
+              direction: 'In',
+              description: input.description,
+              operatorName: activeOperator.name,
+              notes: input.notes,
+            },
+            workbook.posAccounts.map((e) => e.refNo)
+          );
           setWorkbook((prev) => ({
             ...prev,
             profile: prev.profile || result.createdProfile,

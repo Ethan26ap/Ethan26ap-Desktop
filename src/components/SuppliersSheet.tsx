@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -68,6 +68,7 @@ export const SuppliersSheet: React.FC<SuppliersSheetProps> = ({
   const [statusFilter, setStatusFilter] = useState<'All' | SupplierStatus>('All');
 
   const [code, setCode] = useState(() => makeNextCode(suppliers));
+  const [codeTouched, setCodeTouched] = useState(false);
   const [name, setName] = useState('');
   const [contactPerson, setContactPerson] = useState('');
   const [email, setEmail] = useState('');
@@ -76,6 +77,22 @@ export const SuppliersSheet: React.FC<SuppliersSheetProps> = ({
   const [category, setCategory] = useState(INVENTORY_CATEGORIES[0]);
   const [status, setStatus] = useState<SupplierStatus>('Active');
   const [notes, setNotes] = useState('');
+
+  useEffect(() => {
+    if (!editingId && !codeTouched) {
+      setCode(makeNextCode(suppliers));
+    }
+  }, [suppliers, editingId, codeTouched]);
+
+  const duplicateCodeSupplier = useMemo(() => {
+    const clean = code.trim().toUpperCase();
+    if (!clean) return null;
+    return (
+      suppliers.find(
+        (s) => s.id !== editingId && (s.code || '').trim().toUpperCase() === clean
+      ) || null
+    );
+  }, [suppliers, code, editingId]);
 
   const statsBySupplier = useMemo(() => {
     const map = new Map<string, { purchaseCount: number; totalSpend: number; skuCount: number }>();
@@ -121,6 +138,7 @@ export const SuppliersSheet: React.FC<SuppliersSheetProps> = ({
 
   const resetForm = (nextRows = suppliers) => {
     setEditingId(null);
+    setCodeTouched(false);
     setCode(makeNextCode(nextRows));
     setName('');
     setContactPerson('');
@@ -134,6 +152,7 @@ export const SuppliersSheet: React.FC<SuppliersSheetProps> = ({
 
   const handleEdit = (row: SupplierRecord) => {
     setEditingId(row.id);
+    setCodeTouched(true);
     setCode(row.code);
     setName(row.name);
     setContactPerson(row.contactPerson || '');
@@ -149,7 +168,7 @@ export const SuppliersSheet: React.FC<SuppliersSheetProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || duplicateCodeSupplier) return;
     setSaving(true);
     try {
       await onSave(
@@ -286,14 +305,24 @@ export const SuppliersSheet: React.FC<SuppliersSheetProps> = ({
           <form onSubmit={handleSubmit} className="p-6 space-y-5">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <FormField label="Supplier ID" required>
-                <input
-                  type="text"
-                  required
-                  maxLength={LIMITS.code}
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  className={`${inputClass} font-mono`}
-                />
+                <div className="space-y-1">
+                  <input
+                    type="text"
+                    required
+                    maxLength={LIMITS.code}
+                    value={code}
+                    onChange={(e) => {
+                      setCodeTouched(true);
+                      setCode(e.target.value);
+                    }}
+                    className={`${inputClass} font-mono ${duplicateCodeSupplier ? 'border-rose-400 focus:border-rose-500' : ''}`}
+                  />
+                  {duplicateCodeSupplier && (
+                    <p className="text-[11px] font-medium text-rose-700">
+                      Supplier ID {duplicateCodeSupplier.code} already exists.
+                    </p>
+                  )}
+                </div>
               </FormField>
               <FormField label="Supplier Name" required className="sm:col-span-2" hint="Syncs to Stock & Inventory">
                 <input

@@ -11,7 +11,7 @@ import {
   formatAmountUG,
   POS_ACCOUNTS,
 } from '../lib/ugandaPos';
-import { localISODate } from '../lib/formatters';
+import { localISODate, nextUniqueCode } from '../lib/formatters';
 import { todayISO } from '../lib/validation';
 import type {
   BusinessProfile,
@@ -152,16 +152,22 @@ export const CreditLedgerSheet: React.FC<CreditLedgerSheetProps> = ({
     if (!customerName.trim() || !amt || amt <= 0) return;
     setSaving(true);
     try {
-      const { record, createdProfile } = await createManualCreditRecord(ownerId, hasProfile, {
-        creditRef: `CR-${Date.now().toString().slice(-4)}`,
-        date: today,
-        dueDate,
-        customerName: customerName.trim(),
-        customerPhone: customerPhone.trim(),
-        itemsSummary: itemsSummary.trim() || 'Store credit balance',
-        originalAmount: amt,
-        notes: notes.trim(),
-      });
+      const existingRefs = credits.map((c) => c.creditRef);
+      const { record, createdProfile } = await createManualCreditRecord(
+        ownerId,
+        hasProfile,
+        {
+          creditRef: nextUniqueCode(existingRefs, 'CR-', 1001, 4),
+          date: today,
+          dueDate,
+          customerName: customerName.trim(),
+          customerPhone: customerPhone.trim(),
+          itemsSummary: itemsSummary.trim() || 'Store credit balance',
+          originalAmount: amt,
+          notes: notes.trim(),
+        },
+        existingRefs
+      );
       onCreditAdded(record, createdProfile);
       setCustomerName('');
       setCustomCustomerMode(false);

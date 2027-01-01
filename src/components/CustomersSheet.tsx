@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Download, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { exportRowsToCSV, formatMoney, nextUniqueCode } from '../lib/formatters';
 import { MARKETING_SOURCES } from '../lib/marketingEngine';
@@ -53,6 +53,7 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
   const [statusFilter, setStatusFilter] = useState<'All' | CustomerStatus>('All');
 
   const [code, setCode] = useState(() => makeNextCode(customers));
+  const [codeTouched, setCodeTouched] = useState(false);
   const [name, setName] = useState('');
   const [company, setCompany] = useState('');
   const [email, setEmail] = useState('');
@@ -65,6 +66,22 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
   const [marketingOptInDate, setMarketingOptInDate] = useState('');
   const [marketingOptOutDate, setMarketingOptOutDate] = useState('');
   const [notes, setNotes] = useState('');
+
+  useEffect(() => {
+    if (!editingId && !codeTouched) {
+      setCode(makeNextCode(customers));
+    }
+  }, [customers, editingId, codeTouched]);
+
+  const duplicateCodeCustomer = useMemo(() => {
+    const clean = code.trim().toUpperCase();
+    if (!clean) return null;
+    return (
+      customers.find(
+        (c) => c.id !== editingId && (c.code || '').trim().toUpperCase() === clean
+      ) || null
+    );
+  }, [customers, code, editingId]);
 
   const salesByCustomer = useMemo(() => {
     const map = new Map<string, number>();
@@ -83,6 +100,7 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
 
   const resetForm = (nextRows = customers) => {
     setEditingId(null);
+    setCodeTouched(false);
     setCode(makeNextCode(nextRows));
     setName('');
     setCompany('');
@@ -100,6 +118,7 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
 
   const handleEdit = (row: CustomerRecord) => {
     setEditingId(row.id);
+    setCodeTouched(true);
     setCode(row.code);
     setName(row.name);
     setCompany(row.company || '');
@@ -119,7 +138,7 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || duplicateCodeCustomer) return;
     setSaving(true);
     try {
       const today = new Date().toISOString().slice(0, 10);
@@ -221,14 +240,24 @@ export const CustomersSheet: React.FC<CustomersSheetProps> = ({
           <form onSubmit={handleSubmit} className="p-6 space-y-5">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <FormField label="Customer ID" required>
-                <input
-                  type="text"
-                  required
-                  maxLength={LIMITS.code}
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  className={`${inputClass} font-mono`}
-                />
+                <div className="space-y-1">
+                  <input
+                    type="text"
+                    required
+                    maxLength={LIMITS.code}
+                    value={code}
+                    onChange={(e) => {
+                      setCodeTouched(true);
+                      setCode(e.target.value);
+                    }}
+                    className={`${inputClass} font-mono ${duplicateCodeCustomer ? 'border-rose-400 focus:border-rose-500' : ''}`}
+                  />
+                  {duplicateCodeCustomer && (
+                    <p className="text-[11px] font-medium text-rose-700">
+                      Customer ID {duplicateCodeCustomer.code} already exists.
+                    </p>
+                  )}
+                </div>
               </FormField>
               <FormField label="Contact Name" required>
                 <input

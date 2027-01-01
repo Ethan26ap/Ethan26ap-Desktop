@@ -61,9 +61,9 @@ interface SalesSheetProps {
   onDelete: (id: string) => Promise<string | void>;
 }
 
-const makeNextInvoice = (existing: SaleRecord[]) =>
+const makeNextInvoice = (existing: SaleRecord[], posReceipts: PosReceipt[] = []) =>
   nextUniqueCode(
-    existing.map((r) => r.invoiceNo),
+    [...existing.map((r) => r.invoiceNo), ...posReceipts.map((p) => p.receiptNo)],
     'RCP-',
     1001,
     4
@@ -152,17 +152,36 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | SaleStatus>('All');
 
-  const [invoiceNo, setInvoiceNo] = useState(() => makeNextInvoice(sales));
+  const [invoiceNo, setInvoiceNo] = useState(() => makeNextInvoice(sales, posReceipts));
+  const [invoiceNoTouched, setInvoiceNoTouched] = useState(false);
   const salesInvoiceKey = useMemo(
-    () => sales.map((r) => r.invoiceNo).sort().join('|'),
-    [sales]
+    () =>
+      [...sales.map((r) => r.invoiceNo), ...posReceipts.map((p) => p.receiptNo)]
+        .sort()
+        .join('|'),
+    [sales, posReceipts]
   );
   useEffect(() => {
-    if (!editingId) {
-      setInvoiceNo(makeNextInvoice(sales));
+    if (!editingId && !invoiceNoTouched) {
+      setInvoiceNo(makeNextInvoice(sales, posReceipts));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [salesInvoiceKey, editingId]);
+  }, [salesInvoiceKey, editingId, invoiceNoTouched]);
+
+  const duplicateInvoice = useMemo(() => {
+    const clean = invoiceNo.trim().toUpperCase();
+    if (!clean) return null;
+    const dupSale = sales.find(
+      (s) => s.id !== editingId && (s.invoiceNo || '').trim().toUpperCase() === clean
+    );
+    if (dupSale) return dupSale.invoiceNo;
+    const editingSaleRow = editingId ? sales.find((s) => s.id === editingId) : null;
+    if (editingSaleRow && (editingSaleRow.invoiceNo || '').trim().toUpperCase() === clean) {
+      return null;
+    }
+    const dupPos = posReceipts.find((r) => (r.receiptNo || '').trim().toUpperCase() === clean);
+    return dupPos ? dupPos.receiptNo : null;
+  }, [sales, posReceipts, invoiceNo, editingId]);
   const [date, setDate] = useState(todayISO());
   const [customerName, setCustomerName] = useState('');
   const [customCustomerMode, setCustomCustomerMode] = useState(false);
@@ -329,7 +348,8 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
 
   const resetForm = (nextRows = sales) => {
     setEditingId(null);
-    setInvoiceNo(makeNextInvoice(nextRows));
+    setInvoiceNoTouched(false);
+    setInvoiceNo(makeNextInvoice(nextRows, posReceipts));
     setDate(todayISO());
     setCustomerName('');
     setCustomCustomerMode(false);
@@ -350,6 +370,7 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
 
   const handleEdit = (row: SaleRecord) => {
     setEditingId(row.id);
+    setInvoiceNoTouched(true);
     setInvoiceNo(row.invoiceNo);
     setDate(row.date);
     setCustomerName(row.customerName);
@@ -412,7 +433,7 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!customerName.trim() || !itemDescription.trim()) return;
+    if (!customerName.trim() || !itemDescription.trim() || duplicateInvoice) return;
     setSaving(true);
     try {
       const parsedQty = parseFloat(quantity) || 0;
@@ -628,15 +649,25 @@ export const SalesSheet: React.FC<SalesSheetProps> = ({
           <form onSubmit={handleSubmit} className="p-6 space-y-5">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <FormField label="Invoice No." required>
-                <input
-                  type="text"
-                  required
-                  maxLength={LIMITS.code}
-                  value={invoiceNo}
-                  onChange={(e) => setInvoiceNo(e.target.value)}
-                  placeholder="RCP-1001"
-                  className={`${inputClass} font-mono`}
-                />
+                <div className="space-y-1">
+                  <input
+                    type="text"
+                    required
+                    maxLength={LIMITS.code}
+                    value={invoiceNo}
+                    onChange={(e) => {
+                      setInvoiceNoTouched(true);
+                      setInvoiceNo(e.target.value);
+                    }}
+                    placeholder="RCP-1001"
+                    className={`${inputClass} font-mono ${duplicateInvoice ? 'border-rose-400 focus:border-rose-500' : ''}`}
+                  />
+                  {duplicateInvoice && (
+                    <p className="text-[11px] font-medium text-rose-700">
+                      Invoice {duplicateInvoice} already exists. Choose a unique number.
+                    </p>
+                  )}
+                </div>
               </FormField>
               <FormField label="Sale Date" required>
                 <input

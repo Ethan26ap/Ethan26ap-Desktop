@@ -627,7 +627,8 @@ export const PosTerminalSheet: React.FC<PosTerminalSheetProps> = ({
         inventory,
         posReceipts.length,
         posReceipts.map((r) => r.receiptNo),
-        sales
+        sales,
+        customerCredits.map((c) => c.creditRef)
       );
       onCheckoutComplete(result);
       const lineCount = result.sales.length;

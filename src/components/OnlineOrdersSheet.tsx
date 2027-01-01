@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, ExternalLink, FileSpreadsheet, Mail, Send, CheckCircle2, Clock, Trash2, Plus, Search, Sparkles, X, ShoppingCart } from 'lucide-react';
 import { WhatsAppIcon } from './WhatsAppIcon';
 import { buildStockLeftByIdMap, exportRowsToCSV, formatDateShort, formatMoney, nextUniqueCode } from '../lib/formatters';
@@ -76,6 +76,7 @@ export const OnlineOrdersSheet: React.FC<OnlineOrdersSheetProps> = ({
   const [channelFilter, setChannelFilter] = useState<'All' | OnlineOrderChannel>('All');
 
   const [orderNo, setOrderNo] = useState(() => makeNextOrderNo(orders));
+  const [orderNoTouched, setOrderNoTouched] = useState(false);
   const [date, setDate] = useState(todayISO());
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -90,6 +91,22 @@ export const OnlineOrdersSheet: React.FC<OnlineOrdersSheetProps> = ({
   const [paymentMethod, setPaymentMethod] = useState<OnlinePaymentMethod>('MTN MoMo');
   const [paymentRef, setPaymentRef] = useState('');
   const [notes, setNotes] = useState('');
+
+  useEffect(() => {
+    if (!editingId && !orderNoTouched) {
+      setOrderNo(makeNextOrderNo(orders));
+    }
+  }, [orders, editingId, orderNoTouched]);
+
+  const duplicateOrderRow = useMemo(() => {
+    const clean = orderNo.trim().toUpperCase();
+    if (!clean) return null;
+    return (
+      orders.find(
+        (o) => o.id !== editingId && (o.orderNo || '').trim().toUpperCase() === clean
+      ) || null
+    );
+  }, [orders, orderNo, editingId]);
 
   const stockLeftById = useMemo(
     () => buildStockLeftByIdMap(inventory, sales),
@@ -128,6 +145,7 @@ export const OnlineOrdersSheet: React.FC<OnlineOrdersSheetProps> = ({
 
   const resetForm = () => {
     setEditingId(null);
+    setOrderNoTouched(false);
     setOrderNo(makeNextOrderNo(orders));
     setDate(todayISO());
     setCustomerName('');
@@ -147,6 +165,7 @@ export const OnlineOrdersSheet: React.FC<OnlineOrdersSheetProps> = ({
 
   const handleEdit = (row: OnlineOrderRecord) => {
     setEditingId(row.id);
+    setOrderNoTouched(true);
     setOrderNo(row.orderNo);
     setDate(row.date);
     setCustomerName(row.customerName);
@@ -168,7 +187,7 @@ export const OnlineOrdersSheet: React.FC<OnlineOrdersSheetProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!customerName.trim() || !itemDescription.trim()) return;
+    if (!customerName.trim() || !itemDescription.trim() || duplicateOrderRow) return;
     setSaving(true);
     try {
       const q = parseFloat(quantity) || 0;
@@ -428,13 +447,24 @@ export const OnlineOrdersSheet: React.FC<OnlineOrdersSheetProps> = ({
           <form onSubmit={handleSubmit} className="p-6 space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <FormField label="Order No." required>
-                <input
-                  type="text"
-                  required
-                  value={orderNo}
-                  onChange={(e) => setOrderNo(e.target.value)}
-                  className={`${inputClass} font-mono`}
-                />
+                <div className="space-y-1">
+                  <input
+                    type="text"
+                    required
+                    maxLength={LIMITS.code}
+                    value={orderNo}
+                    onChange={(e) => {
+                      setOrderNoTouched(true);
+                      setOrderNo(e.target.value);
+                    }}
+                    className={`${inputClass} font-mono ${duplicateOrderRow ? 'border-rose-400 focus:border-rose-500' : ''}`}
+                  />
+                  {duplicateOrderRow && (
+                    <p className="text-[11px] font-medium text-rose-700">
+                      Order {duplicateOrderRow.orderNo} already exists.
+                    </p>
+                  )}
+                </div>
               </FormField>
               <FormField label="Order Date" required>
                 <input

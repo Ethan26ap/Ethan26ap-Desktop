@@ -18,7 +18,13 @@ import {
   OperationType,
 } from '../firebase';
 import { buildDefaultProfile } from './sampleData';
-import { buildStockLeftByIdMap, computeRenumberedSalesInvoices, localISODate, nextUniqueCode } from './formatters';
+import {
+  buildStockLeftByIdMap,
+  computeRenumberedSalesInvoices,
+  ensureUniqueManualCode,
+  localISODate,
+  nextUniqueCode,
+} from './formatters';
 import { sanitizeProfile } from './workbookService';
 import {
   buildEfrisQrString,
@@ -329,7 +335,8 @@ export async function completePosCheckout(
   currentInventory: InventoryItem[],
   receiptSequence: number,
   existingReceiptNos: string[] = [],
-  currentSales: SaleRecord[] = []
+  currentSales: SaleRecord[] = [],
+  existingCreditRefs: string[] = []
 ): Promise<{
   receipt: PosReceipt;
   sale: SaleRecord;
@@ -563,8 +570,9 @@ export async function completePosCheckout(
       .join(', ') || receiptPayload.itemsSummary,
     500
   );
+  const nextCreditRef = nextUniqueCode(existingCreditRefs, 'CR-', 1001, 4);
   const creditPayload = {
-    creditRef: clipStr(`CR-${receiptNo.replace('POS-', '')}`, 40) || 'CR-4001',
+    creditRef: clipStr(nextCreditRef, 40) || 'CR-1001',
     date,
     dueDate,
     customerName: receiptPayload.customerName,
@@ -1206,7 +1214,8 @@ export async function createAccountEntry(
     description: string;
     operatorName: string;
     notes: string;
-  }
+  },
+  existingRefNos: string[] = []
 ): Promise<{ entries: PosAccountEntry[]; createdProfile: BusinessProfile | null }> {
   const id = makeSafeId('acct');
   const path = `workspaces/${ownerId}/pos_accounts/${id}`;
@@ -1218,7 +1227,19 @@ export async function createAccountEntry(
     ? input.date.trim()
     : todayISO();
   const effectiveDirection: 'In' | 'Out' = input.entryType === 'Capital In' ? 'In' : input.direction;
-  const cleanRef = clipStr(input.refNo, LIMITS.code) || `${input.entryType === 'Capital In' ? 'CAP' : 'ACC'}-${Date.now().toString().slice(-5)}`;
+  const refMeta =
+    input.entryType === 'Capital In'
+      ? { prefix: 'CAP-', start: 1001, pad: 4 }
+      : input.entryType === 'Deposit / Float'
+        ? { prefix: 'FLT-', start: 1001, pad: 4 }
+        : { prefix: 'ACC-', start: 101, pad: 3 };
+  const cleanRef = ensureUniqueManualCode(
+    input.refNo,
+    existingRefNos,
+    refMeta.prefix,
+    refMeta.start,
+    refMeta.pad
+  );
 
   try {
     const profileAlreadyExists = await resolveProfileExists(ownerId, hasExistingProfile);
@@ -1227,9 +1248,21 @@ export async function createAccountEntry(
     const created: PosAccountEntry[] = [];
 
     if (input.entryType === 'Transfer' && input.counterAccount && input.counterAccount !== input.account) {
-      const transferBase = cleanRef.slice(0, LIMITS.code - 4);
+      const usedUpper = new Set(existingRefNos.map((r) => (r || '').trim().toUpperCase()).filter(Boolean));
+      let baseRef = cleanRef.replace(/-(OUT|IN)$/i, '').slice(0, LIMITS.code - 4) || nextUniqueCode(existingRefNos, 'ACC-', 101, 3);
+      let outRef = clipStr(`${baseRef}-OUT`, LIMITS.code);
+      let inRef = clipStr(`${baseRef}-IN`, LIMITS.code);
+      if (usedUpper.has(outRef.toUpperCase()) || usedUpper.has(inRef.toUpperCase())) {
+        let seq = 101;
+        do {
+          baseRef = `ACC-${String(seq).padStart(3, '0')}`;
+          outRef = clipStr(`${baseRef}-OUT`, LIMITS.code);
+          inRef = clipStr(`${baseRef}-IN`, LIMITS.code);
+          seq += 1;
+        } while (usedUpper.has(outRef.toUpperCase()) || usedUpper.has(inRef.toUpperCase()));
+      }
       const outPayload = {
-        refNo: clipStr(`${transferBase}-OUT`, LIMITS.code),
+        refNo: outRef,
         date: cleanDate,
         account: input.account,
         counterAccount: input.counterAccount,
@@ -1245,7 +1278,7 @@ export async function createAccountEntry(
       };
       const inId = makeSafeId('acct');
       const inPayload = {
-        refNo: clipStr(`${transferBase}-IN`, LIMITS.code),
+        refNo: inRef,
         date: cleanDate,
         account: input.counterAccount,
         counterAccount: input.account,
@@ -2030,13 +2063,14 @@ export async function createManualCreditRecord(
     itemsSummary: string;
     originalAmount: number;
     notes: string;
-  }
+  },
+  existingCreditRefs: string[] = []
 ): Promise<{ record: CustomerCreditRecord; createdProfile: BusinessProfile | null }> {
   const id = makeSafeId('crd');
   const path = `workspaces/${ownerId}/customer_credits/${id}`;
   const cleanAmount = round2(clampNum(input.originalAmount, 0, 1000000000));
   const payload = {
-    creditRef: clipStr(input.creditRef, LIMITS.code) || `CR-${Date.now().toString().slice(-4)}`,
+    creditRef: ensureUniqueManualCode(input.creditRef, existingCreditRefs, 'CR-', 1001, 4),
     date: clipStr(input.date || todayISO(), 20),
     dueDate: clipStr(input.dueDate || '', 20),
     customerName: clipStr(input.customerName, LIMITS.name) || 'Customer',

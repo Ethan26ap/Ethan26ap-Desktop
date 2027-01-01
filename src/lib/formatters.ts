@@ -1,11 +1,14 @@
 import type {
   CurrencyCode,
+  ExpenseRecord,
   InventoryItem,
+  OnlineOrderRecord,
+  PosReceipt,
   PurchaseRecord,
   SaleRecord,
   SupplierRecord,
 } from '../types/workbook';
-import { deriveInventoryStatus } from './validation';
+import { clipStr, deriveInventoryStatus, LIMITS } from './validation';
 
 export function formatMoney(amount: number, currency: CurrencyCode = 'UGX'): string {
   const isWhole = currency === 'UGX';
@@ -511,23 +514,56 @@ export function nextUniqueCode(
   const used = new Set(
     existingCodes.map((c) => (c || '').trim().toUpperCase()).filter(Boolean)
   );
-  let maxNum = startNum - 1;
-  for (const code of existingCodes) {
-    const upper = (code || '').trim().toUpperCase();
-    if (!upper.startsWith(prefix.toUpperCase())) continue;
-    const suffix = upper.slice(prefix.length).trim();
-    if (/^\d+$/.test(suffix)) {
-      const n = parseInt(suffix, 10);
-      if (n > maxNum) maxNum = n;
-    }
-  }
-  let candidateNum = maxNum + 1;
+  let candidateNum = Math.max(0, Math.floor(startNum));
   let candidate = `${prefix}${String(candidateNum).padStart(padLen, '0')}`;
   while (used.has(candidate.toUpperCase())) {
     candidateNum += 1;
     candidate = `${prefix}${String(candidateNum).padStart(padLen, '0')}`;
   }
   return candidate;
+}
+
+export function ensureUniqueManualCode(
+  candidate: string | undefined,
+  existingCodes: string[],
+  prefix: string,
+  startNum: number,
+  padLen: number
+): string {
+  const trimmed = clipStr(candidate || '', LIMITS.code);
+  const used = new Set(
+    existingCodes.map((c) => (c || '').trim().toUpperCase()).filter(Boolean)
+  );
+  if (trimmed && !used.has(trimmed.toUpperCase())) {
+    return trimmed;
+  }
+  return nextUniqueCode(existingCodes, prefix, startNum, padLen);
+}
+
+const VOID_REFUND_CODE_PATTERN =
+  /\b(voided|refunded|cancelled|canceled)\b|(?<!no\s)\b(void|refund)\b/i;
+
+export function isPurchaseVoided(p: Pick<PurchaseRecord, 'status'>): boolean {
+  return p.status === 'Cancelled';
+}
+
+export function isPosReceiptVoided(r: Pick<PosReceipt, 'status' | 'efrisStatus'>): boolean {
+  return r.status === 'Voided' || r.status === 'Refunded' || r.efrisStatus === 'Voided';
+}
+
+export function isOnlineOrderVoided(o: Pick<OnlineOrderRecord, 'status' | 'paymentStatus'>): boolean {
+  return o.status === 'Cancelled' || o.paymentStatus === 'Refunded';
+}
+
+export function isSaleVoided(s: Pick<SaleRecord, 'status' | 'notes'>): boolean {
+  return (
+    VOID_REFUND_CODE_PATTERN.test(String(s.status || '')) ||
+    VOID_REFUND_CODE_PATTERN.test(String(s.notes || ''))
+  );
+}
+
+export function isExpenseVoided(e: Pick<ExpenseRecord, 'status'>): boolean {
+  return VOID_REFUND_CODE_PATTERN.test(String(e.status || ''));
 }
 
 function parseStrictPrefixNumber(code: string, prefix: string): number | null {
@@ -643,10 +679,11 @@ export function computeRenumberedInventory(
   const sorted = [...items].sort((a, b) => {
     const ma = getTimestampMillis(a.createdAt);
     const mb = getTimestampMillis(b.createdAt);
-    if (ma > 0 && mb > 0 && ma !== mb) return ma - mb;
-    const da = fallbackDateByItemId?.get(a.id) || (ma > 0 ? localISODate(new Date(ma)) : '');
-    const db = fallbackDateByItemId?.get(b.id) || (mb > 0 ? localISODate(new Date(mb)) : '');
+    const da = (fallbackDateByItemId?.get(a.id) || (ma > 0 ? localISODate(new Date(ma)) : '')).slice(0, 10);
+    const db = (fallbackDateByItemId?.get(b.id) || (mb > 0 ? localISODate(new Date(mb)) : '')).slice(0, 10);
     if (da && db && da !== db) return da.localeCompare(db);
+    if (da !== db) return da ? -1 : 1;
+    if (ma > 0 && mb > 0 && ma !== mb) return ma - mb;
     if (ma !== mb) return ma > 0 ? -1 : 1;
     const na = parseCodeNumber(a.sku, prefix);
     const nb = parseCodeNumber(b.sku, prefix);
@@ -679,23 +716,23 @@ export function sortSalesByInvoice(sales: SaleRecord[], prefix = 'RCP-'): SaleRe
   return [...sales].sort((a, b) => {
     const invA = (a.invoiceNo || '').trim();
     const invB = (b.invoiceNo || '').trim();
+    const isVoidA = invA.toUpperCase().startsWith('VOID-');
+    const isVoidB = invB.toUpperCase().startsWith('VOID-');
+    if (isVoidA !== isVoidB) return isVoidA ? 1 : -1;
+
+    const dateCmp = (b.date || '').localeCompare(a.date || '');
+    if (dateCmp !== 0) return dateCmp;
+
     const isPrefixA = invA.toUpperCase().startsWith(upperPrefix);
     const isPrefixB = invB.toUpperCase().startsWith(upperPrefix);
-
-    if (isPrefixA !== isPrefixB) return isPrefixA ? -1 : 1;
-
     if (isPrefixA && isPrefixB) {
       const na = parseStrictPrefixNumber(invA, prefix);
       const nb = parseStrictPrefixNumber(invB, prefix);
       if (na !== null && nb !== null && na !== nb) return nb - na;
-      if (na !== null && nb === null) return -1;
-      if (na === null && nb !== null) return 1;
     }
 
     const codeCmp = invB.localeCompare(invA, undefined, { numeric: true, sensitivity: 'base' });
     if (codeCmp !== 0) return codeCmp;
-    const dateCmp = (b.date || '').localeCompare(a.date || '');
-    if (dateCmp !== 0) return dateCmp;
     return b.id.localeCompare(a.id);
   });
 }
@@ -723,41 +760,62 @@ export function computeRenumberedSalesInvoices(
     if (rNo) posReceiptNos.add(rNo);
   }
 
-  const upperPrefix = prefix.trim().toUpperCase();
-  const isProtected = (s: SaleRecord): boolean => {
+  const isPosLinked = (s: SaleRecord): boolean => {
     const invTrim = (s.invoiceNo || '').trim();
     const invLower = invTrim.toLowerCase();
     const invUpper = invTrim.toUpperCase();
     if (posSaleIds.has(s.id)) return true;
     if (invLower && posReceiptNos.has(invLower)) return true;
-    if (invUpper.startsWith('POS-')) return true;
-    return !invUpper.startsWith(upperPrefix);
+    if (invUpper.startsWith('POS-') || invUpper.startsWith('VOID-POS-')) return true;
+    return false;
   };
 
-  const renumberable = sales
-    .filter((s) => !isProtected(s))
-    .sort((a, b) => {
-      const na = parseStrictPrefixNumber(a.invoiceNo, prefix);
-      const nb = parseStrictPrefixNumber(b.invoiceNo, prefix);
-      if (na !== null && nb !== null && na !== nb) return na - nb;
-      if (na !== null && nb === null) return -1;
-      if (na === null && nb !== null) return 1;
-      const dateCmp = (a.date || '').localeCompare(b.date || '');
-      if (dateCmp !== 0) return dateCmp;
-      return a.id.localeCompare(b.id);
-    });
+  const standaloneAll = sales.filter((s) => !isPosLinked(s));
+  const activeStandalone = standaloneAll
+    .filter((s) => !isSaleVoided(s))
+    .sort(compareChronological);
+  const voidStandalone = standaloneAll
+    .filter((s) => isSaleVoided(s))
+    .sort(compareChronological);
 
   const changed: { sale: SaleRecord; oldInvoiceNo: string; newInvoiceNo: string }[] = [];
   const invoiceById = new Map<string, string>();
+  const usedGlobal = new Set(
+    sales
+      .filter((s) => isPosLinked(s))
+      .map((s) => (s.invoiceNo || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
 
-  renumberable.forEach((sale, idx) => {
-    const newInvoiceNo = `${prefix}${String(startNum + idx).padStart(padLen, '0')}`;
-    const oldInvoiceNo = sale.invoiceNo;
-    invoiceById.set(sale.id, newInvoiceNo);
-    if (oldInvoiceNo !== newInvoiceNo) {
-      changed.push({ sale, oldInvoiceNo, newInvoiceNo });
+  let nextActiveIdx = 0;
+  for (const sale of activeStandalone) {
+    let candidate = `${prefix}${String(startNum + nextActiveIdx).padStart(padLen, '0')}`;
+    while (usedGlobal.has(candidate.toUpperCase())) {
+      nextActiveIdx += 1;
+      candidate = `${prefix}${String(startNum + nextActiveIdx).padStart(padLen, '0')}`;
     }
-  });
+    usedGlobal.add(candidate.toUpperCase());
+    nextActiveIdx += 1;
+    invoiceById.set(sale.id, candidate);
+    if (sale.invoiceNo !== candidate) {
+      changed.push({ sale, oldInvoiceNo: sale.invoiceNo, newInvoiceNo: candidate });
+    }
+  }
+
+  let nextVoidIdx = 0;
+  for (const sale of voidStandalone) {
+    let candidate = `VOID-${prefix}${String(1 + nextVoidIdx).padStart(4, '0')}`;
+    while (usedGlobal.has(candidate.toUpperCase())) {
+      nextVoidIdx += 1;
+      candidate = `VOID-${prefix}${String(1 + nextVoidIdx).padStart(4, '0')}`;
+    }
+    usedGlobal.add(candidate.toUpperCase());
+    nextVoidIdx += 1;
+    invoiceById.set(sale.id, candidate);
+    if (sale.invoiceNo !== candidate) {
+      changed.push({ sale, oldInvoiceNo: sale.invoiceNo, newInvoiceNo: candidate });
+    }
+  }
 
   const updatedSales = sortSalesByInvoice(
     sales.map((s) => {

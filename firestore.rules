@@ -1129,10 +1129,10 @@ service cloud.firestore {
               'customerName', 'customerPhone', 'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
-              'receiptNo', 'notes', 'updatedAt'
+              'creditRef', 'receiptNo', 'notes', 'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
-              'date', 'dueDate', 'customerName', 'customerPhone', 'itemsSummary',
+              'creditRef', 'date', 'dueDate', 'customerName', 'customerPhone', 'itemsSummary',
               'originalAmount', 'paidAmount', 'balance', 'status', 'notes',
               'receiptNo', 'saleId', 'saleIds', 'updatedAt'
             ])

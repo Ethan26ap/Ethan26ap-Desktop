@@ -11,6 +11,7 @@ import {
   formatAmountUG,
   POS_ACCOUNTS,
 } from '../lib/ugandaPos';
+import { nextUniqueCode } from '../lib/formatters';
 import { todayISO } from '../lib/validation';
 import type {
   BusinessProfile,
@@ -102,11 +103,37 @@ export const AccountsSheet: React.FC<AccountsSheetProps> = ({
     if (meta) setDirection(meta.defaultDir);
   };
 
+  const duplicateRefEntry = useMemo(() => {
+    const clean = refNo.trim().toUpperCase();
+    if (!clean) return null;
+    if (entryType === 'Transfer') {
+      const base = clean.replace(/-(OUT|IN)$/i, '');
+      return (
+        entries.find((e) => {
+          const r = (e.refNo || '').trim().toUpperCase();
+          return r === clean || r === `${base}-OUT` || r === `${base}-IN`;
+        }) || null
+      );
+    }
+    return entries.find((e) => (e.refNo || '').trim().toUpperCase() === clean) || null;
+  }, [entries, refNo, entryType]);
+
+  const suggestedRefPlaceholder = useMemo(() => {
+    const existing = entries.map((e) => e.refNo);
+    if (entryType === 'Capital In') return nextUniqueCode(existing, 'CAP-', 1001, 4);
+    if (entryType === 'Deposit / Float') return nextUniqueCode(existing, 'FLT-', 1001, 4);
+    return nextUniqueCode(existing, 'ACC-', 101, 3);
+  }, [entries, entryType]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const numericAmt = Number(amount);
     if (!Number.isFinite(numericAmt) || numericAmt <= 0) {
       setNotice('Enter a valid amount greater than zero.');
+      return;
+    }
+    if (duplicateRefEntry) {
+      setNotice(`Reference "${refNo.trim()}" already exists in Cashbook. Leave blank or choose another.`);
       return;
     }
     if (entryType === 'Transfer' && counterAccount === account) {
@@ -116,18 +143,25 @@ export const AccountsSheet: React.FC<AccountsSheetProps> = ({
     setSaving(true);
     try {
       const effectiveDirection = entryType === 'Capital In' ? 'In' : direction;
-      const result = await createAccountEntry(ownerId, hasProfile, {
-        refNo: refNo || `ACC-${String(100 + entries.length + 1)}`,
-        date,
-        account,
-        counterAccount: entryType === 'Transfer' ? counterAccount : '',
-        entryType,
-        amount: numericAmt,
-        direction: effectiveDirection,
-        description: description || `${entryType} — ${account}`,
-        operatorName,
-        notes,
-      });
+      const existingRefs = entries.map((entry) => entry.refNo);
+      const resolvedRef = refNo.trim() || suggestedRefPlaceholder;
+      const result = await createAccountEntry(
+        ownerId,
+        hasProfile,
+        {
+          refNo: resolvedRef,
+          date,
+          account,
+          counterAccount: entryType === 'Transfer' ? counterAccount : '',
+          entryType,
+          amount: numericAmt,
+          direction: effectiveDirection,
+          description: description || `${entryType} — ${account}`,
+          operatorName,
+          notes,
+        },
+        existingRefs
+      );
       onEntriesAdded(result.entries, result.createdProfile);
       setAmount('');
       setRefNo('');
@@ -314,13 +348,20 @@ export const AccountsSheet: React.FC<AccountsSheetProps> = ({
           </FormField>
 
           <FormField label="Ref / Voucher No.">
-            <input
-              type="text"
-              value={refNo}
-              onChange={(e) => setRefNo(e.target.value)}
-              placeholder="Auto-generated if blank"
-              className={`${inputClass} font-mono`}
-            />
+            <div className="space-y-1">
+              <input
+                type="text"
+                value={refNo}
+                onChange={(e) => setRefNo(e.target.value)}
+                placeholder={`Auto: ${suggestedRefPlaceholder}`}
+                className={`${inputClass} font-mono ${duplicateRefEntry ? 'border-rose-400 focus:border-rose-500' : ''}`}
+              />
+              {duplicateRefEntry && (
+                <p className="text-[11px] font-medium text-rose-700">
+                  Ref {duplicateRefEntry.refNo} already exists.
+                </p>
+              )}
+            </div>
           </FormField>
 
           <FormField label="Description" className="lg:col-span-2">

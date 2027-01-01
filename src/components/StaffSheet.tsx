@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Download, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import {
   estimateMonthlyPayroll,
@@ -51,6 +51,7 @@ export const StaffSheet: React.FC<StaffSheetProps> = ({ staff, currency, onSave,
   const [statusFilter, setStatusFilter] = useState<'All' | StaffStatus>('All');
 
   const [employeeCode, setEmployeeCode] = useState(() => makeNextEmp(staff));
+  const [empCodeTouched, setEmpCodeTouched] = useState(false);
   const [fullName, setFullName] = useState('');
   const [role, setRole] = useState('');
   const [department, setDepartment] = useState(STAFF_DEPARTMENTS[1]);
@@ -62,8 +63,25 @@ export const StaffSheet: React.FC<StaffSheetProps> = ({ staff, currency, onSave,
   const [status, setStatus] = useState<StaffStatus>('Active');
   const [notes, setNotes] = useState('');
 
+  useEffect(() => {
+    if (!editingId && !empCodeTouched) {
+      setEmployeeCode(makeNextEmp(staff));
+    }
+  }, [staff, editingId, empCodeTouched]);
+
+  const duplicateEmpRow = useMemo(() => {
+    const clean = employeeCode.trim().toUpperCase();
+    if (!clean) return null;
+    return (
+      staff.find(
+        (s) => s.id !== editingId && (s.employeeCode || '').trim().toUpperCase() === clean
+      ) || null
+    );
+  }, [staff, employeeCode, editingId]);
+
   const resetForm = (nextRows = staff) => {
     setEditingId(null);
+    setEmpCodeTouched(false);
     setEmployeeCode(makeNextEmp(nextRows));
     setFullName('');
     setRole('');
@@ -79,6 +97,7 @@ export const StaffSheet: React.FC<StaffSheetProps> = ({ staff, currency, onSave,
 
   const handleEdit = (row: StaffRecord) => {
     setEditingId(row.id);
+    setEmpCodeTouched(true);
     setEmployeeCode(row.employeeCode);
     setFullName(row.fullName);
     setRole(row.role);
@@ -96,7 +115,7 @@ export const StaffSheet: React.FC<StaffSheetProps> = ({ staff, currency, onSave,
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fullName.trim() || !role.trim()) return;
+    if (!fullName.trim() || !role.trim() || duplicateEmpRow) return;
     setSaving(true);
     try {
       await onSave(
@@ -196,14 +215,24 @@ export const StaffSheet: React.FC<StaffSheetProps> = ({ staff, currency, onSave,
           <form onSubmit={handleSubmit} className="p-6 space-y-5">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <FormField label="Employee ID" required>
-                <input
-                  type="text"
-                  required
-                  maxLength={LIMITS.code}
-                  value={employeeCode}
-                  onChange={(e) => setEmployeeCode(e.target.value)}
-                  className={`${inputClass} font-mono`}
-                />
+                <div className="space-y-1">
+                  <input
+                    type="text"
+                    required
+                    maxLength={LIMITS.code}
+                    value={employeeCode}
+                    onChange={(e) => {
+                      setEmpCodeTouched(true);
+                      setEmployeeCode(e.target.value);
+                    }}
+                    className={`${inputClass} font-mono ${duplicateEmpRow ? 'border-rose-400 focus:border-rose-500' : ''}`}
+                  />
+                  {duplicateEmpRow && (
+                    <p className="text-[11px] font-medium text-rose-700">
+                      Employee ID {duplicateEmpRow.employeeCode} already exists.
+                    </p>
+                  )}
+                </div>
               </FormField>
               <FormField label="Full Name" required>
                 <input

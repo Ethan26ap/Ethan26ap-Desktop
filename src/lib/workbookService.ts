@@ -38,6 +38,7 @@ import {
 import {
   computePurchasedQtyMap,
   computeRenumberedInventory,
+  ensureUniqueManualCode,
   nextUniqueCode,
   sortInventoryBySku,
   sortSalesByInvoice,
@@ -437,6 +438,7 @@ export async function upsertSale(
   editId?: string,
   creditSync?: {
     existingCredits?: CustomerCreditRecord[];
+    existingInvoiceNos?: string[];
     customerPhone?: string;
     dueDate?: string;
   }
@@ -478,8 +480,12 @@ export async function upsertSale(
       ? round2(clampNum(quantity * unitCost, 0, 1000000000))
       : undefined;
 
+  const resolvedInvoiceNo = creditSync?.existingInvoiceNos
+    ? ensureUniqueManualCode(input.invoiceNo, creditSync.existingInvoiceNos, 'RCP-', 1001, 4)
+    : clipStr(input.invoiceNo, LIMITS.code) || 'RCP-1001';
+
   const payload: Omit<SaleRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> = {
-    invoiceNo: clipStr(input.invoiceNo, LIMITS.code) || 'INV-0001',
+    invoiceNo: resolvedInvoiceNo,
     date: clipStr(input.date, LIMITS.date) || todayISO(),
     customerName: clipStr(input.customerName, LIMITS.name) || 'Walk-in Customer',
     itemDescription: clipStr(input.itemDescription, LIMITS.description) || 'Sale Item',
@@ -543,8 +549,12 @@ export async function upsertSale(
         : amountPaid > 0.01
           ? 'Partial'
           : 'Open';
+  const existingCreditRefs = (creditSync?.existingCredits || []).map((c) => c.creditRef);
+  const nextCreditRef = existingCredit?.creditRef
+    ? existingCredit.creditRef
+    : nextUniqueCode(existingCreditRefs, 'CR-', 1001, 4);
   const creditPayload: Omit<CustomerCreditRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> = {
-    creditRef: existingCredit?.creditRef || clipStr(`CR-${payload.invoiceNo.replace(/^RCP-|^INV-|^POS-/i, '')}`, 40) || 'CR-1001',
+    creditRef: clipStr(nextCreditRef, 40) || 'CR-1001',
     date: payload.date,
     dueDate: resolvedDueDate,
     customerName: payload.customerName,
@@ -689,12 +699,16 @@ export async function upsertExpense(
   ownerId: string,
   hasExistingProfile: boolean,
   input: Omit<ExpenseRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
-  editId?: string
+  editId?: string,
+  existingRefNos?: string[]
 ): Promise<{ record: ExpenseRecord; createdProfile: BusinessProfile | null }> {
   const id = editId || makeSafeId('exp');
   const path = `workspaces/${ownerId}/expenses/${id}`;
+  const resolvedRefNo = existingRefNos
+    ? ensureUniqueManualCode(input.refNo, existingRefNos, 'EXP-', 2001, 4)
+    : clipStr(input.refNo, LIMITS.code) || 'EXP-2001';
   const payload = {
-    refNo: clipStr(input.refNo, LIMITS.code) || 'EXP-0001',
+    refNo: resolvedRefNo,
     date: clipStr(input.date, LIMITS.date) || todayISO(),
     vendor: clipStr(input.vendor, LIMITS.name) || 'Vendor',
     category: clipStr(input.category, LIMITS.category) || 'General',
@@ -782,7 +796,8 @@ export async function upsertInventory(
   hasExistingProfile: boolean,
   input: Omit<InventoryItem, 'id' | 'ownerId' | 'stockValue' | 'status' | 'createdAt' | 'updatedAt'>,
   editId?: string,
-  currentSuppliers: SupplierRecord[] = []
+  currentSuppliers: SupplierRecord[] = [],
+  existingSkus?: string[]
 ): Promise<{
   record: InventoryItem;
   createdProfile: BusinessProfile | null;
@@ -796,9 +811,12 @@ export async function upsertInventory(
   const sellingPrice = round2(clampNum(input.sellingPrice, 0, 100000000));
   const stockValue = round2(clampNum(quantity * unitCost, 0, 1000000000));
   const status = deriveInventoryStatus(quantity, reorderLevel);
+  const resolvedSku = existingSkus
+    ? ensureUniqueManualCode(input.sku, existingSkus, 'GRN-', 101, 3)
+    : clipStr(input.sku, LIMITS.code) || 'GRN-101';
 
   const payload = {
-    sku: clipStr(input.sku, LIMITS.code) || 'SKU-001',
+    sku: resolvedSku,
     name: clipStr(input.name, LIMITS.name) || 'Inventory Item',
     category: clipStr(input.category, LIMITS.category) || 'Dry Grains',
     supplier: clipStr(input.supplier || '', LIMITS.name),
@@ -855,12 +873,16 @@ export async function upsertCustomer(
   ownerId: string,
   hasExistingProfile: boolean,
   input: Omit<CustomerRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
-  editId?: string
+  editId?: string,
+  existingCodes?: string[]
 ): Promise<{ record: CustomerRecord; createdProfile: BusinessProfile | null }> {
   const id = editId || makeSafeId('cust');
   const path = `workspaces/${ownerId}/customers/${id}`;
+  const resolvedCode = existingCodes
+    ? ensureUniqueManualCode(input.code, existingCodes, 'CUS-', 1, 3)
+    : clipStr(input.code, LIMITS.code) || 'CUS-001';
   const payload = {
-    code: clipStr(input.code, LIMITS.code) || 'CUS-001',
+    code: resolvedCode,
     name: clipStr(input.name, LIMITS.name) || 'Customer',
     company: clipStr(input.company || '', LIMITS.name),
     email: clipStr(input.email || '', LIMITS.email),
@@ -907,12 +929,16 @@ export async function upsertStaff(
   ownerId: string,
   hasExistingProfile: boolean,
   input: Omit<StaffRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
-  editId?: string
+  editId?: string,
+  existingEmployeeCodes?: string[]
 ): Promise<{ record: StaffRecord; createdProfile: BusinessProfile | null }> {
   const id = editId || makeSafeId('stf');
   const path = `workspaces/${ownerId}/staff/${id}`;
+  const resolvedEmpCode = existingEmployeeCodes
+    ? ensureUniqueManualCode(input.employeeCode, existingEmployeeCodes, 'EMP-', 1, 2)
+    : clipStr(input.employeeCode, LIMITS.code) || 'EMP-01';
   const payload = {
-    employeeCode: clipStr(input.employeeCode, LIMITS.code) || 'EMP-01',
+    employeeCode: resolvedEmpCode,
     fullName: clipStr(input.fullName, LIMITS.name) || 'Staff Member',
     role: clipStr(input.role, LIMITS.role) || 'Staff',
     department: clipStr(input.department, LIMITS.category) || 'Operations',
@@ -977,9 +1003,19 @@ export async function upsertPurchase(
   const quantity = clampNum(input.quantity, 0, 100000000);
   const unitCost = round2(clampNum(input.unitCost, 0, 100000000));
   const totalCost = round2(clampNum(quantity * unitCost, 0, 1000000000));
+  const otherPurchaseNos = currentPurchases
+    .filter((p) => p.id !== editId)
+    .map((p) => p.purchaseNo);
+  const resolvedPurchaseNo = ensureUniqueManualCode(
+    input.purchaseNo,
+    otherPurchaseNos,
+    'PO-',
+    3001,
+    4
+  );
 
   const payload = {
-    purchaseNo: clipStr(input.purchaseNo, LIMITS.code) || 'PO-3001',
+    purchaseNo: resolvedPurchaseNo,
     date: clipStr(input.date, LIMITS.date) || todayISO(),
     supplier: clipStr(input.supplier, LIMITS.name) || 'Supplier',
     itemId: clipStr(input.itemId, 128),
@@ -1722,12 +1758,16 @@ export async function upsertSupplier(
   ownerId: string,
   hasExistingProfile: boolean,
   input: Omit<SupplierRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
-  editId?: string
+  editId?: string,
+  existingCodes?: string[]
 ): Promise<{ record: SupplierRecord; createdProfile: BusinessProfile | null }> {
   const id = editId || makeSafeId('sup');
   const path = `workspaces/${ownerId}/suppliers/${id}`;
+  const resolvedCode = existingCodes
+    ? ensureUniqueManualCode(input.code, existingCodes, 'SUP-', 1, 3)
+    : clipStr(input.code, LIMITS.code) || 'SUP-001';
   const payload = {
-    code: clipStr(input.code, LIMITS.code) || 'SUP-001',
+    code: resolvedCode,
     name: clipStr(input.name, LIMITS.name) || 'Supplier',
     contactPerson: clipStr(input.contactPerson || '', LIMITS.name),
     email: clipStr(input.email || '', LIMITS.email),
@@ -2541,17 +2581,84 @@ export async function runLedgerAutomation(
           continue;
         }
         const patch: Record<string, unknown> = {
-          receiptNo: clipStr(u.newReceiptNo, LIMITS.code) || u.newReceiptNo,
           updatedAt: serverTimestamp(),
         };
+        if (u.newCreditRef) {
+          patch.creditRef = clipStr(u.newCreditRef, LIMITS.code) || u.newCreditRef;
+        }
+        if (u.newReceiptNo !== undefined) {
+          patch.receiptNo = clipStr(u.newReceiptNo, LIMITS.code) || u.newReceiptNo;
+        }
         if (u.newNotes !== undefined) {
           patch.notes = clipStr(u.newNotes, LIMITS.notes);
         }
+        if (Object.keys(patch).length > 1) {
+          chronoOps.push({
+            sheet: 'customer_credits',
+            path: `customer_credits/${u.id}`,
+            ref: doc(db, 'workspaces', ownerId, 'customer_credits', u.id),
+            data: patch,
+          });
+        }
+      }
+      for (const u of crp.onlineOrderUpdates || []) {
+        if (!SAFE_DOC_ID_RE.test(u.id)) {
+          skippedPaths.push(`online_orders/${u.id}`);
+          continue;
+        }
         chronoOps.push({
-          sheet: 'customer_credits',
-          path: `customer_credits/${u.id}`,
-          ref: doc(db, 'workspaces', ownerId, 'customer_credits', u.id),
-          data: patch,
+          sheet: 'online_orders',
+          path: `online_orders/${u.id}`,
+          ref: doc(db, 'workspaces', ownerId, 'online_orders', u.id),
+          data: {
+            orderNo: clipStr(u.newOrderNo, LIMITS.code) || u.newOrderNo,
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+      for (const u of crp.customerUpdates || []) {
+        if (!SAFE_DOC_ID_RE.test(u.id)) {
+          skippedPaths.push(`customers/${u.id}`);
+          continue;
+        }
+        chronoOps.push({
+          sheet: 'customers',
+          path: `customers/${u.id}`,
+          ref: doc(db, 'workspaces', ownerId, 'customers', u.id),
+          data: {
+            code: clipStr(u.newCode, LIMITS.code) || u.newCode,
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+      for (const u of crp.supplierUpdates || []) {
+        if (!SAFE_DOC_ID_RE.test(u.id)) {
+          skippedPaths.push(`suppliers/${u.id}`);
+          continue;
+        }
+        chronoOps.push({
+          sheet: 'suppliers',
+          path: `suppliers/${u.id}`,
+          ref: doc(db, 'workspaces', ownerId, 'suppliers', u.id),
+          data: {
+            code: clipStr(u.newCode, LIMITS.code) || u.newCode,
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+      for (const u of crp.staffUpdates || []) {
+        if (!SAFE_DOC_ID_RE.test(u.id)) {
+          skippedPaths.push(`staff/${u.id}`);
+          continue;
+        }
+        chronoOps.push({
+          sheet: 'staff',
+          path: `staff/${u.id}`,
+          ref: doc(db, 'workspaces', ownerId, 'staff', u.id),
+          data: {
+            employeeCode: clipStr(u.newEmployeeCode, LIMITS.code) || u.newEmployeeCode,
+            updatedAt: serverTimestamp(),
+          },
         });
       }
     }
@@ -2603,11 +2710,23 @@ export async function runLedgerAutomation(
         const poCnt = appliedSheetCounts.get('purchases') || 0;
         const posCnt = appliedSheetCounts.get('pos_receipts') || 0;
         const skuCnt = appliedSheetCounts.get('inventory') || 0;
+        const ordCnt = appliedSheetCounts.get('online_orders') || 0;
+        const crdCnt = appliedSheetCounts.get('customer_credits') || 0;
+        const accCnt = appliedSheetCounts.get('pos_accounts') || 0;
+        const cusCnt = appliedSheetCounts.get('customers') || 0;
+        const supCnt = appliedSheetCounts.get('suppliers') || 0;
+        const stfCnt = appliedSheetCounts.get('staff') || 0;
         if (expCnt > 0) summaryParts.push(`${expCnt} expenses`);
         if (saleCnt > 0) summaryParts.push(`${saleCnt} sales`);
         if (poCnt > 0) summaryParts.push(`${poCnt} purchases`);
         if (posCnt > 0) summaryParts.push(`${posCnt} POS`);
         if (skuCnt > 0) summaryParts.push(`${skuCnt} SKUs`);
+        if (ordCnt > 0) summaryParts.push(`${ordCnt} orders`);
+        if (crdCnt > 0) summaryParts.push(`${crdCnt} credits`);
+        if (accCnt > 0) summaryParts.push(`${accCnt} cashbook`);
+        if (cusCnt > 0) summaryParts.push(`${cusCnt} customers`);
+        if (supCnt > 0) summaryParts.push(`${supCnt} suppliers`);
+        if (stfCnt > 0) summaryParts.push(`${stfCnt} staff`);
         if (summaryParts.length > 0) {
           summary.push(`Refs ordered by date/time (${summaryParts.join(', ')})`);
         }
@@ -2633,7 +2752,8 @@ export async function upsertOnlineOrder(
   ownerId: string,
   hasExistingProfile: boolean,
   input: Omit<OnlineOrderRecord, 'id' | 'ownerId' | 'total' | 'createdAt' | 'updatedAt'>,
-  editId?: string
+  editId?: string,
+  existingOrderNos?: string[]
 ): Promise<{ record: OnlineOrderRecord; createdProfile: BusinessProfile | null }> {
   const id = editId || makeSafeId('ord');
   const path = `workspaces/${ownerId}/online_orders/${id}`;
@@ -2646,9 +2766,12 @@ export async function upsertOnlineOrder(
   const refundAmount = isCancelled && input.paymentStatus === 'Paid Online' ? total : round2(clampNum(input.refundAmount || 0, 0, 1000000000));
   const refundDate = isCancelled && input.paymentStatus === 'Paid Online' ? (input.refundDate || todayISO()) : (input.refundDate || '');
   const refundReason = isCancelled && input.paymentStatus === 'Paid Online' ? (input.refundReason || 'Auto-refunded upon order void/cancellation') : (input.refundReason || '');
+  const resolvedOrderNo = existingOrderNos
+    ? ensureUniqueManualCode(input.orderNo, existingOrderNos, 'ORD-', 1001, 4)
+    : clipStr(input.orderNo, LIMITS.code) || 'ORD-1001';
 
   const payload = {
-    orderNo: clipStr(input.orderNo, LIMITS.code) || 'ORD-1001',
+    orderNo: resolvedOrderNo,
     date: clipStr(input.date, LIMITS.date) || todayISO(),
     customerName: clipStr(input.customerName, LIMITS.name) || 'Client',
     customerPhone: clipStr(input.customerPhone || '', 40),

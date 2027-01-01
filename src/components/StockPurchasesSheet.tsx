@@ -90,6 +90,7 @@ export const StockPurchasesSheet: React.FC<StockPurchasesSheetProps> = ({
   const [statusFilter, setStatusFilter] = useState<'All' | PurchaseStatus>('All');
 
   const [purchaseNo, setPurchaseNo] = useState(() => makeNextPo(purchases));
+  const [purchaseNoTouched, setPurchaseNoTouched] = useState(false);
   const [date, setDate] = useState(todayISO());
   const [selectedItemId, setSelectedItemId] = useState('');
   const [itemName, setItemName] = useState('');
@@ -101,6 +102,22 @@ export const StockPurchasesSheet: React.FC<StockPurchasesSheetProps> = ({
   const [paymentMethod, setPaymentMethod] = useState<ExpensePaymentMethod>('Mobile Money');
   const [status, setStatus] = useState<PurchaseStatus>('Received');
   const [notes, setNotes] = useState('');
+
+  useEffect(() => {
+    if (!editingPurchase && !purchaseNoTouched) {
+      setPurchaseNo(makeNextPo(purchases));
+    }
+  }, [purchases, editingPurchase, purchaseNoTouched]);
+
+  const duplicatePurchaseRow = useMemo(() => {
+    const clean = purchaseNo.trim().toUpperCase();
+    if (!clean) return null;
+    return (
+      purchases.find(
+        (p) => p.id !== editingPurchase?.id && (p.purchaseNo || '').trim().toUpperCase() === clean
+      ) || null
+    );
+  }, [purchases, purchaseNo, editingPurchase]);
 
   const selectedItem = useMemo(
     () => inventory.find((item) => item.id === selectedItemId) || null,
@@ -118,6 +135,7 @@ export const StockPurchasesSheet: React.FC<StockPurchasesSheetProps> = ({
     const item = inventory.find((i) => i.id === preselectedItemId);
     if (item) {
       setEditingPurchase(null);
+      setPurchaseNoTouched(false);
       setPurchaseNo(makeNextPo(purchases));
       setDate(todayISO());
       setSelectedItemId(item.id);
@@ -174,6 +192,7 @@ export const StockPurchasesSheet: React.FC<StockPurchasesSheetProps> = ({
 
   const resetForm = (nextRows = purchases) => {
     setEditingPurchase(null);
+    setPurchaseNoTouched(false);
     setPurchaseNo(makeNextPo(nextRows));
     setDate(todayISO());
     setSelectedItemId('');
@@ -191,6 +210,7 @@ export const StockPurchasesSheet: React.FC<StockPurchasesSheetProps> = ({
   const handleEdit = (row: PurchaseRecord) => {
     const linked = inventory.find((i) => i.id === row.itemId);
     setEditingPurchase(row);
+    setPurchaseNoTouched(true);
     setPurchaseNo(row.purchaseNo);
     setDate(row.date);
     setSelectedItemId(row.itemId);
@@ -209,7 +229,7 @@ export const StockPurchasesSheet: React.FC<StockPurchasesSheetProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedItem || qtyNum <= 0) return;
+    if (!selectedItem || qtyNum <= 0 || duplicatePurchaseRow) return;
     setSaving(true);
     try {
       await onSave(
@@ -371,15 +391,25 @@ export const StockPurchasesSheet: React.FC<StockPurchasesSheetProps> = ({
             <form onSubmit={handleSubmit} className="p-6 space-y-5">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <FormField label="PO No." required>
-                  <input
-                    type="text"
-                    required
-                    maxLength={LIMITS.code}
-                    value={purchaseNo}
-                    onChange={(e) => setPurchaseNo(e.target.value)}
-                    placeholder="PO-3001"
-                    className={`${inputClass} font-mono`}
-                  />
+                  <div className="space-y-1">
+                    <input
+                      type="text"
+                      required
+                      maxLength={LIMITS.code}
+                      value={purchaseNo}
+                      onChange={(e) => {
+                        setPurchaseNoTouched(true);
+                        setPurchaseNo(e.target.value);
+                      }}
+                      placeholder="PO-3001"
+                      className={`${inputClass} font-mono ${duplicatePurchaseRow ? 'border-rose-400 focus:border-rose-500' : ''}`}
+                    />
+                    {duplicatePurchaseRow && (
+                      <p className="text-[11px] font-medium text-rose-700">
+                        PO {duplicatePurchaseRow.purchaseNo} already exists.
+                      </p>
+                    )}
+                  </div>
                 </FormField>
                 <FormField label="Purchase Date" required>
                   <input

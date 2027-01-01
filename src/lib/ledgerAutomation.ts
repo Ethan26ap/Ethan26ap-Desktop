@@ -2,6 +2,12 @@ import {
   compareChronological,
   computeRenumberedInventory,
   formatMoney,
+  getTimestampMillis,
+  isExpenseVoided,
+  isOnlineOrderVoided,
+  isPosReceiptVoided,
+  isPurchaseVoided,
+  isSaleVoided,
   nextUniqueCode,
 } from './formatters';
 import { buildMonthlyPLSeries } from './ledgerAnalytics';
@@ -237,7 +243,16 @@ export interface ChronologicalRefPlan {
   posReceiptUpdates: { id: string; oldReceiptNo: string; newReceiptNo: string }[];
   inventoryUpdates: { id: string; oldSku: string; newSku: string }[];
   posAccountUpdates: { id: string; newRefNo: string; newDescription: string }[];
-  creditUpdates: { id: string; newReceiptNo: string; newNotes?: string }[];
+  creditUpdates: {
+    id: string;
+    newCreditRef?: string;
+    newReceiptNo?: string;
+    newNotes?: string;
+  }[];
+  onlineOrderUpdates: { id: string; oldOrderNo: string; newOrderNo: string }[];
+  customerUpdates: { id: string; oldCode: string; newCode: string }[];
+  supplierUpdates: { id: string; oldCode: string; newCode: string }[];
+  staffUpdates: { id: string; oldEmployeeCode: string; newEmployeeCode: string }[];
 }
 
 export type AutomationTaskKind =
@@ -425,7 +440,7 @@ export function planLedgerAutomation(data: WorkbookData): AutomationPlan {
     }
   }
 
-  // 7. Chronological Reference Numbering across Expenses, Sales, Stock Purchases, POS Checkout & Inventory
+  // 7. Chronological Reference Numbering across ALL sheets (gap-free, void/deleted-replacing, zero duplicates)
   const earliestPurchaseDateByItemId = new Map<string, string>();
   for (const p of data.purchases) {
     const d = (p.date || '').slice(0, 10);
@@ -434,7 +449,7 @@ export function planLedgerAutomation(data: WorkbookData): AutomationPlan {
     if (!prev || d < prev) earliestPurchaseDateByItemId.set(p.itemId, d);
   }
 
-  // 7a. Inventory SKUs (GRN-101+) ordered by creation date/time
+  // 7a. Inventory SKUs (GRN-101+) ordered by earliest purchase/creation date
   const invRenum =
     data.inventory.length > 0
       ? computeRenumberedInventory(data.inventory, 'GRN-', 101, 3, earliestPurchaseDateByItemId)
@@ -445,23 +460,93 @@ export function planLedgerAutomation(data: WorkbookData): AutomationPlan {
     newSku: c.newSku,
   }));
 
-  // 7b. Expenses (EXP-2001+) ordered by date & time; protect CSAL-YYYY-MM auto-salary rows
-  const regularExpenses = [...(data.expenses || [])]
-    .filter((e) => !isAutoCashierSalaryExpense(e))
+  // 7b. Expenses (EXP-2001+, VOID-EXP-0001+); protect primary CSAL-YYYY-MM auto-salary rows per month
+  const primarySalaryIdByRef = new Map<string, string>();
+  for (const exp of data.expenses || []) {
+    if (!isAutoCashierSalaryExpense(exp)) continue;
+    const refUpper = (exp.refNo || '').trim().toUpperCase();
+    const key = refUpper || exp.id;
+    const existingId = primarySalaryIdByRef.get(key);
+    if (!existingId || exp.id.startsWith(CASHIER_SALARY_ID_PREFIX)) {
+      primarySalaryIdByRef.set(key, exp.id);
+    }
+  }
+  const protectedSalaryIds = new Set(primarySalaryIdByRef.values());
+  const usedExpenseRefs = new Set<string>(
+    Array.from(primarySalaryIdByRef.keys()).filter((k) => k.startsWith(CASHIER_SALARY_REF_PREFIX))
+  );
+  const regularNonVoidExpenses = [...(data.expenses || [])]
+    .filter((e) => !protectedSalaryIds.has(e.id) && !isExpenseVoided(e))
     .sort(compareChronological);
+  const voidExpenses = [...(data.expenses || [])]
+    .filter((e) => !protectedSalaryIds.has(e.id) && isExpenseVoided(e))
+    .sort(compareChronological);
+
   const chronoExpenseUpdates: ChronologicalRefPlan['expenseUpdates'] = [];
-  regularExpenses.forEach((exp, idx) => {
-    const newRefNo = `EXP-${String(2001 + idx).padStart(4, '0')}`;
+  let expSeq = 2001;
+  for (const exp of regularNonVoidExpenses) {
+    let newRefNo = `EXP-${String(expSeq).padStart(4, '0')}`;
+    while (usedExpenseRefs.has(newRefNo.toUpperCase())) {
+      expSeq += 1;
+      newRefNo = `EXP-${String(expSeq).padStart(4, '0')}`;
+    }
+    usedExpenseRefs.add(newRefNo.toUpperCase());
+    expSeq += 1;
     if (exp.refNo !== newRefNo) {
       chronoExpenseUpdates.push({ id: exp.id, oldRefNo: exp.refNo, newRefNo });
     }
-  });
+  }
+  let voidExpSeq = 1;
+  for (const exp of voidExpenses) {
+    let newRefNo = `VOID-EXP-${String(voidExpSeq).padStart(4, '0')}`;
+    while (usedExpenseRefs.has(newRefNo.toUpperCase())) {
+      voidExpSeq += 1;
+      newRefNo = `VOID-EXP-${String(voidExpSeq).padStart(4, '0')}`;
+    }
+    usedExpenseRefs.add(newRefNo.toUpperCase());
+    voidExpSeq += 1;
+    if (exp.refNo !== newRefNo) {
+      chronoExpenseUpdates.push({ id: exp.id, oldRefNo: exp.refNo, newRefNo });
+    }
+  }
 
-  // 7c. Stock Purchases (PO-3001+) ordered by date & time + synced Inventory SKU
-  const sortedPurchases = [...(data.purchases || [])].sort(compareChronological);
+  // 7c. Stock Purchases (PO-3001+, Cancelled -> VOID-PO-0001+) + synced Inventory SKU
+  const activePurchases = [...(data.purchases || [])]
+    .filter((p) => !isPurchaseVoided(p))
+    .sort(compareChronological);
+  const voidPurchases = [...(data.purchases || [])]
+    .filter((p) => isPurchaseVoided(p))
+    .sort(compareChronological);
   const chronoPurchaseUpdates: ChronologicalRefPlan['purchaseUpdates'] = [];
-  sortedPurchases.forEach((p, idx) => {
-    const newPurchaseNo = `PO-${String(3001 + idx).padStart(4, '0')}`;
+  const usedPurchaseNos = new Set<string>();
+
+  activePurchases.forEach((p, idx) => {
+    let seq = 3001 + idx;
+    let newPurchaseNo = `PO-${String(seq).padStart(4, '0')}`;
+    while (usedPurchaseNos.has(newPurchaseNo.toUpperCase())) {
+      seq += 1;
+      newPurchaseNo = `PO-${String(seq).padStart(4, '0')}`;
+    }
+    usedPurchaseNos.add(newPurchaseNo.toUpperCase());
+    const mappedSku = p.itemId ? invRenum.skuById.get(p.itemId) : undefined;
+    const skuChanged = Boolean(mappedSku && mappedSku !== p.sku);
+    if (p.purchaseNo !== newPurchaseNo || skuChanged) {
+      chronoPurchaseUpdates.push({
+        id: p.id,
+        oldPurchaseNo: p.purchaseNo,
+        newPurchaseNo,
+        ...(skuChanged ? { newSku: mappedSku } : {}),
+      });
+    }
+  });
+  voidPurchases.forEach((p, idx) => {
+    let seq = 1 + idx;
+    let newPurchaseNo = `VOID-PO-${String(seq).padStart(4, '0')}`;
+    while (usedPurchaseNos.has(newPurchaseNo.toUpperCase())) {
+      seq += 1;
+      newPurchaseNo = `VOID-PO-${String(seq).padStart(4, '0')}`;
+    }
+    usedPurchaseNos.add(newPurchaseNo.toUpperCase());
     const mappedSku = p.itemId ? invRenum.skuById.get(p.itemId) : undefined;
     const skuChanged = Boolean(mappedSku && mappedSku !== p.sku);
     if (p.purchaseNo !== newPurchaseNo || skuChanged) {
@@ -474,57 +559,108 @@ export function planLedgerAutomation(data: WorkbookData): AutomationPlan {
     }
   });
 
-  // 7d. POS Checkout Receipts (POS-4001+) ordered by date & time + linked Sales/Accounts/Credits
-  const sortedReceipts = [...(data.posReceipts || [])].sort(compareChronological);
+  // 7d. POS Checkout Receipts (POS-4001+, Voided/Refunded -> VOID-POS-0001+) + linked Sales/Accounts/Credits
+  const activeReceipts = [...(data.posReceipts || [])]
+    .filter((r) => !isPosReceiptVoided(r))
+    .sort(compareChronological);
+  const voidReceipts = [...(data.posReceipts || [])]
+    .filter((r) => isPosReceiptVoided(r))
+    .sort(compareChronological);
+  const orderedReceiptsWithTarget: { receipt: (typeof activeReceipts)[number]; newReceiptNo: string }[] = [];
+  const usedReceiptNos = new Set<string>();
+
+  activeReceipts.forEach((r, idx) => {
+    let seq = 4001 + idx;
+    let candidate = `POS-${String(seq).padStart(4, '0')}`;
+    while (usedReceiptNos.has(candidate.toUpperCase())) {
+      seq += 1;
+      candidate = `POS-${String(seq).padStart(4, '0')}`;
+    }
+    usedReceiptNos.add(candidate.toUpperCase());
+    orderedReceiptsWithTarget.push({ receipt: r, newReceiptNo: candidate });
+  });
+  voidReceipts.forEach((r, idx) => {
+    let seq = 1 + idx;
+    let candidate = `VOID-POS-${String(seq).padStart(4, '0')}`;
+    while (usedReceiptNos.has(candidate.toUpperCase())) {
+      seq += 1;
+      candidate = `VOID-POS-${String(seq).padStart(4, '0')}`;
+    }
+    usedReceiptNos.add(candidate.toUpperCase());
+    orderedReceiptsWithTarget.push({ receipt: r, newReceiptNo: candidate });
+  });
+
   const chronoPosReceiptUpdates: ChronologicalRefPlan['posReceiptUpdates'] = [];
   const saleUpdateMap = new Map<
     string,
     { id: string; oldInvoiceNo: string; newInvoiceNo: string; newNotes?: string }
   >();
   const posAccountUpdateMap = new Map<string, { id: string; newRefNo: string; newDescription: string }>();
-  const creditUpdateMap = new Map<string, { id: string; newReceiptNo: string; newNotes?: string }>();
+  const creditLinkById = new Map<
+    string,
+    { newReceiptNo: string; oldReceiptNo: string }
+  >();
   const posLinkedSaleIds = new Set<string>();
   const posReceiptOldNosLower = new Set<string>();
 
-  const salesById = new Map<string, SaleRecord>();
-  for (const s of data.sales || []) salesById.set(s.id, s);
-
-  sortedReceipts.forEach((r, idx) => {
-    if (r.saleId) posLinkedSaleIds.add(r.saleId);
+  // Pre-reserve explicit ID ownership so duplicate legacy receiptNos never steal linked docs
+  const saleOwnerReceiptId = new Map<string, string>();
+  const creditOwnerReceiptId = new Map<string, string>();
+  for (const { receipt: r } of orderedReceiptsWithTarget) {
+    if (r.saleId && !saleOwnerReceiptId.has(r.saleId)) {
+      saleOwnerReceiptId.set(r.saleId, r.id);
+    }
     if (Array.isArray(r.saleIds)) {
       for (const sid of r.saleIds) {
-        if (sid) posLinkedSaleIds.add(sid);
+        if (sid && !saleOwnerReceiptId.has(sid)) {
+          saleOwnerReceiptId.set(sid, r.id);
+        }
       }
     }
     const oldLower = (r.receiptNo || '').trim().toLowerCase();
     if (oldLower) posReceiptOldNosLower.add(oldLower);
-
-    const newReceiptNo = `POS-${String(4001 + idx).padStart(4, '0')}`;
-    if (r.receiptNo === newReceiptNo) return;
-
-    const oldReceiptNo = r.receiptNo || '';
-    chronoPosReceiptUpdates.push({ id: r.id, oldReceiptNo, newReceiptNo });
-
-    // Linked Sales rows
-    const linkedSaleIds = new Set<string>();
-    if (r.saleId) linkedSaleIds.add(r.saleId);
-    if (Array.isArray(r.saleIds)) {
-      for (const sid of r.saleIds) {
-        if (sid) linkedSaleIds.add(sid);
-      }
+  }
+  for (const cr of data.customerCredits || []) {
+    if (cr.receiptId && orderedReceiptsWithTarget.some(({ receipt }) => receipt.id === cr.receiptId)) {
+      creditOwnerReceiptId.set(cr.id, cr.receiptId);
     }
+  }
+
+  const claimedSaleIds = new Set<string>();
+  const claimedAcctIds = new Set<string>();
+  const claimedCreditIds = new Set<string>();
+
+  for (const { receipt: r, newReceiptNo } of orderedReceiptsWithTarget) {
+    const oldReceiptNo = r.receiptNo || '';
+    const oldLower = oldReceiptNo.trim().toLowerCase();
+    if (r.receiptNo !== newReceiptNo) {
+      chronoPosReceiptUpdates.push({ id: r.id, oldReceiptNo, newReceiptNo });
+    }
+
+    // Linked Sales rows (explicit ID owner first, fallback to unclaimed oldLower)
     for (const s of data.sales || []) {
+      const ownerIdForSale = saleOwnerReceiptId.get(s.id);
+      const isOwnedByThis = ownerIdForSale === r.id;
       const invLower = (s.invoiceNo || '').trim().toLowerCase();
-      if (linkedSaleIds.has(s.id) || (oldLower && invLower === oldLower)) {
-        posLinkedSaleIds.add(s.id);
-        const notesChanged =
-          oldReceiptNo && (s.notes || '').includes(`POS Receipt ${oldReceiptNo}`);
-        const newNotes = notesChanged
-          ? clipStr(
-              (s.notes || '').split(`POS Receipt ${oldReceiptNo}`).join(`POS Receipt ${newReceiptNo}`),
-              LIMITS.notes
-            )
-          : undefined;
+      const isFallbackMatch =
+        !ownerIdForSale &&
+        !claimedSaleIds.has(s.id) &&
+        Boolean(oldLower && invLower === oldLower);
+      if (!isOwnedByThis && !isFallbackMatch) continue;
+
+      claimedSaleIds.add(s.id);
+      posLinkedSaleIds.add(s.id);
+      const notesChanged =
+        Boolean(oldReceiptNo) &&
+        oldReceiptNo !== newReceiptNo &&
+        (s.notes || '').includes(`POS Receipt ${oldReceiptNo}`);
+      const newNotes = notesChanged
+        ? clipStr(
+            (s.notes || '').split(`POS Receipt ${oldReceiptNo}`).join(`POS Receipt ${newReceiptNo}`),
+            LIMITS.notes
+          )
+        : undefined;
+      if (s.invoiceNo !== newReceiptNo || notesChanged) {
         saleUpdateMap.set(s.id, {
           id: s.id,
           oldInvoiceNo: s.invoiceNo,
@@ -534,70 +670,131 @@ export function planLedgerAutomation(data: WorkbookData): AutomationPlan {
       }
     }
 
-    // Linked POS Account entries (Sale In / Refund Out)
+    // Linked POS Account entries (at most one Sale In and one Refund Out per receipt to avoid cross-claim)
     const oldRefundRefLower = oldLower ? `rf-${oldLower}` : '';
-    for (const acc of data.posAccounts || []) {
-      const refLower = (acc.refNo || '').trim().toLowerCase();
-      if (acc.entryType === 'Sale In' && oldLower && refLower === oldLower) {
-        const nextDesc =
-          clipStr(
-            oldReceiptNo
-              ? (acc.description || '').split(oldReceiptNo).join(newReceiptNo)
-              : acc.description || `POS Sale ${newReceiptNo}`,
-            LIMITS.description
-          ) || `POS Sale ${newReceiptNo}`;
-        posAccountUpdateMap.set(acc.id, {
-          id: acc.id,
+    const receiptCustLower = (r.customerName || '').trim().toLowerCase();
+    const saleInCandidates = (data.posAccounts || []).filter(
+      (acc) =>
+        !claimedAcctIds.has(acc.id) &&
+        acc.entryType === 'Sale In' &&
+        Boolean(oldLower && (acc.refNo || '').trim().toLowerCase() === oldLower)
+    );
+    const bestSaleIn =
+      saleInCandidates.find(
+        (acc) =>
+          acc.date === r.date &&
+          (!receiptCustLower || (acc.description || '').toLowerCase().includes(receiptCustLower))
+      ) ||
+      saleInCandidates.find((acc) => acc.date === r.date) ||
+      saleInCandidates[0];
+    if (bestSaleIn) {
+      claimedAcctIds.add(bestSaleIn.id);
+      const nextDesc =
+        clipStr(
+          oldReceiptNo && oldReceiptNo !== newReceiptNo
+            ? (bestSaleIn.description || '').split(oldReceiptNo).join(newReceiptNo)
+            : bestSaleIn.description || `POS Sale ${newReceiptNo}`,
+          LIMITS.description
+        ) || `POS Sale ${newReceiptNo}`;
+      if (bestSaleIn.refNo !== newReceiptNo || bestSaleIn.description !== nextDesc) {
+        posAccountUpdateMap.set(bestSaleIn.id, {
+          id: bestSaleIn.id,
           newRefNo: newReceiptNo,
           newDescription: nextDesc,
         });
-      } else if (acc.entryType === 'Refund Out' && oldRefundRefLower && refLower === oldRefundRefLower) {
-        const nextDesc =
-          clipStr(
-            oldReceiptNo
-              ? (acc.description || '').split(oldReceiptNo).join(newReceiptNo)
-              : acc.description || `Refund for ${newReceiptNo}`,
-            LIMITS.description
-          ) || `Refund for ${newReceiptNo}`;
-        posAccountUpdateMap.set(acc.id, {
-          id: acc.id,
-          newRefNo: clipStr(`RF-${newReceiptNo}`, 40) || `RF-${newReceiptNo}`,
+      }
+    }
+
+    const refundOutCandidates = (data.posAccounts || []).filter(
+      (acc) =>
+        !claimedAcctIds.has(acc.id) &&
+        acc.entryType === 'Refund Out' &&
+        Boolean(oldRefundRefLower && (acc.refNo || '').trim().toLowerCase() === oldRefundRefLower)
+    );
+    const bestRefundOut =
+      refundOutCandidates.find(
+        (acc) =>
+          !receiptCustLower || (acc.description || '').toLowerCase().includes(receiptCustLower)
+      ) || refundOutCandidates[0];
+    if (bestRefundOut) {
+      claimedAcctIds.add(bestRefundOut.id);
+      const nextRefundRef = clipStr(`RF-${newReceiptNo}`, LIMITS.code) || `RF-${newReceiptNo}`;
+      const nextDesc =
+        clipStr(
+          oldReceiptNo && oldReceiptNo !== newReceiptNo
+            ? (bestRefundOut.description || '').split(oldReceiptNo).join(newReceiptNo)
+            : bestRefundOut.description || `Refund for ${newReceiptNo}`,
+          LIMITS.description
+        ) || `Refund for ${newReceiptNo}`;
+      if (bestRefundOut.refNo !== nextRefundRef || bestRefundOut.description !== nextDesc) {
+        posAccountUpdateMap.set(bestRefundOut.id, {
+          id: bestRefundOut.id,
+          newRefNo: nextRefundRef,
           newDescription: nextDesc,
         });
       }
     }
 
-    // Linked Customer Credits
+    // Linked Customer Credits (explicit receiptId first, fallback to unclaimed oldLower)
     for (const cr of data.customerCredits || []) {
+      const ownerRecId = creditOwnerReceiptId.get(cr.id);
       const crNoLower = (cr.receiptNo || '').trim().toLowerCase();
-      if (cr.receiptId === r.id || (oldLower && crNoLower === oldLower)) {
-        const notesChanged = oldReceiptNo && (cr.notes || '').includes(oldReceiptNo);
-        const newNotes = notesChanged
-          ? clipStr((cr.notes || '').split(oldReceiptNo).join(newReceiptNo), LIMITS.notes)
-          : undefined;
-        creditUpdateMap.set(cr.id, {
-          id: cr.id,
-          newReceiptNo,
-          ...(notesChanged ? { newNotes } : {}),
-        });
-      }
-    }
-  });
+      const isOwnedByThis = ownerRecId === r.id;
+      const isFallbackMatch =
+        !ownerRecId &&
+        !claimedCreditIds.has(cr.id) &&
+        Boolean(oldLower && crNoLower === oldLower);
+      if (!isOwnedByThis && !isFallbackMatch) continue;
 
-  // 7e. Standalone Sales Invoices (RCP-1001+) ordered by date & time
-  const standaloneSales = (data.sales || [])
-    .filter((s) => {
-      if (posLinkedSaleIds.has(s.id)) return false;
-      const invTrim = (s.invoiceNo || '').trim();
-      const invLower = invTrim.toLowerCase();
-      if (invLower && posReceiptOldNosLower.has(invLower)) return false;
-      if (invTrim.toUpperCase().startsWith('POS-')) return false;
-      return true;
-    })
+      claimedCreditIds.add(cr.id);
+      creditLinkById.set(cr.id, { newReceiptNo, oldReceiptNo });
+    }
+  }
+
+  // 7e. Standalone Sales Invoices (RCP-1001+, Voided -> VOID-RCP-0001+) + linked Customer Credits
+  const standaloneSalesAll = (data.sales || []).filter((s) => {
+    if (posLinkedSaleIds.has(s.id)) return false;
+    const invTrim = (s.invoiceNo || '').trim();
+    const invLower = invTrim.toLowerCase();
+    const invUpper = invTrim.toUpperCase();
+    if (invLower && posReceiptOldNosLower.has(invLower)) return false;
+    if (invUpper.startsWith('POS-') || invUpper.startsWith('VOID-POS-')) return false;
+    return true;
+  });
+  const activeStandaloneSales = standaloneSalesAll
+    .filter((s) => !isSaleVoided(s))
+    .sort(compareChronological);
+  const voidStandaloneSales = standaloneSalesAll
+    .filter((s) => isSaleVoided(s))
     .sort(compareChronological);
 
-  standaloneSales.forEach((s, idx) => {
-    const newInvoiceNo = `RCP-${String(1001 + idx).padStart(4, '0')}`;
+  const usedSaleNos = new Set<string>(usedReceiptNos);
+  const standaloneWithTarget: { sale: SaleRecord; newInvoiceNo: string }[] = [];
+
+  activeStandaloneSales.forEach((s, idx) => {
+    let seq = 1001 + idx;
+    let newInvoiceNo = `RCP-${String(seq).padStart(4, '0')}`;
+    while (usedSaleNos.has(newInvoiceNo.toUpperCase())) {
+      seq += 1;
+      newInvoiceNo = `RCP-${String(seq).padStart(4, '0')}`;
+    }
+    usedSaleNos.add(newInvoiceNo.toUpperCase());
+    standaloneWithTarget.push({ sale: s, newInvoiceNo });
+  });
+  voidStandaloneSales.forEach((s, idx) => {
+    let seq = 1 + idx;
+    let newInvoiceNo = `VOID-RCP-${String(seq).padStart(4, '0')}`;
+    while (usedSaleNos.has(newInvoiceNo.toUpperCase())) {
+      seq += 1;
+      newInvoiceNo = `VOID-RCP-${String(seq).padStart(4, '0')}`;
+    }
+    usedSaleNos.add(newInvoiceNo.toUpperCase());
+    standaloneWithTarget.push({ sale: s, newInvoiceNo });
+  });
+
+  for (const { sale: s, newInvoiceNo } of standaloneWithTarget) {
+    const oldInvoiceNo = s.invoiceNo || '';
+    const oldInvLower = oldInvoiceNo.trim().toLowerCase();
     if (s.invoiceNo !== newInvoiceNo) {
       saleUpdateMap.set(s.id, {
         id: s.id,
@@ -605,11 +802,250 @@ export function planLedgerAutomation(data: WorkbookData): AutomationPlan {
         newInvoiceNo,
       });
     }
+    // Sync linked CustomerCreditRecord on standalone sale
+    for (const cr of data.customerCredits || []) {
+      if (claimedCreditIds.has(cr.id) || creditOwnerReceiptId.has(cr.id)) continue;
+      const matchesSaleId =
+        cr.saleId === s.id ||
+        (Array.isArray(cr.saleIds) && cr.saleIds.includes(s.id)) ||
+        cr.receiptId === s.id;
+      const matchesInv =
+        Boolean(oldInvLower) && (cr.receiptNo || '').trim().toLowerCase() === oldInvLower;
+      if (!matchesSaleId && !matchesInv) continue;
+
+      claimedCreditIds.add(cr.id);
+      creditLinkById.set(cr.id, { newReceiptNo: newInvoiceNo, oldReceiptNo: oldInvoiceNo });
+    }
+  }
+
+  // 7f. Online Orders (ORD-1001+, Cancelled/Refunded -> VOID-ORD-0001+)
+  const activeOnlineOrders = [...(data.onlineOrders || [])]
+    .filter((o) => !isOnlineOrderVoided(o))
+    .sort(compareChronological);
+  const voidOnlineOrders = [...(data.onlineOrders || [])]
+    .filter((o) => isOnlineOrderVoided(o))
+    .sort(compareChronological);
+  const chronoOnlineOrderUpdates: ChronologicalRefPlan['onlineOrderUpdates'] = [];
+  const usedOrderNos = new Set<string>();
+
+  activeOnlineOrders.forEach((o, idx) => {
+    let seq = 1001 + idx;
+    let newOrderNo = `ORD-${String(seq).padStart(4, '0')}`;
+    while (usedOrderNos.has(newOrderNo.toUpperCase())) {
+      seq += 1;
+      newOrderNo = `ORD-${String(seq).padStart(4, '0')}`;
+    }
+    usedOrderNos.add(newOrderNo.toUpperCase());
+    if (o.orderNo !== newOrderNo) {
+      chronoOnlineOrderUpdates.push({ id: o.id, oldOrderNo: o.orderNo, newOrderNo });
+    }
+  });
+  voidOnlineOrders.forEach((o, idx) => {
+    let seq = 1 + idx;
+    let newOrderNo = `VOID-ORD-${String(seq).padStart(4, '0')}`;
+    while (usedOrderNos.has(newOrderNo.toUpperCase())) {
+      seq += 1;
+      newOrderNo = `VOID-ORD-${String(seq).padStart(4, '0')}`;
+    }
+    usedOrderNos.add(newOrderNo.toUpperCase());
+    if (o.orderNo !== newOrderNo) {
+      chronoOnlineOrderUpdates.push({ id: o.id, oldOrderNo: o.orderNo, newOrderNo });
+    }
+  });
+
+  // 7g. Customer Credits (CR-1001+) ordered chronologically + linked Credit Repayment accounts
+  const sortedCredits = [...(data.customerCredits || [])].sort(compareChronological);
+  const chronoCreditUpdates: ChronologicalRefPlan['creditUpdates'] = [];
+  const usedCreditRefs = new Set<string>();
+  const claimedRepayAcctIds = new Set<string>();
+
+  sortedCredits.forEach((cr, idx) => {
+    let seq = 1001 + idx;
+    let newCreditRef = `CR-${String(seq).padStart(4, '0')}`;
+    while (usedCreditRefs.has(newCreditRef.toUpperCase())) {
+      seq += 1;
+      newCreditRef = `CR-${String(seq).padStart(4, '0')}`;
+    }
+    usedCreditRefs.add(newCreditRef.toUpperCase());
+
+    const oldCreditRef = (cr.creditRef || '').trim();
+    const creditRefChanged = oldCreditRef !== newCreditRef;
+    const receiptLink = creditLinkById.get(cr.id);
+    const receiptNoChanged = Boolean(receiptLink && cr.receiptNo !== receiptLink.newReceiptNo);
+
+    let nextNotes = cr.notes || '';
+    let notesChanged = false;
+    if (
+      receiptLink &&
+      receiptLink.oldReceiptNo &&
+      receiptLink.oldReceiptNo !== receiptLink.newReceiptNo &&
+      nextNotes.includes(receiptLink.oldReceiptNo)
+    ) {
+      nextNotes = nextNotes.split(receiptLink.oldReceiptNo).join(receiptLink.newReceiptNo);
+      notesChanged = true;
+    }
+    if (oldCreditRef && oldCreditRef !== newCreditRef && nextNotes.includes(oldCreditRef)) {
+      nextNotes = nextNotes.split(oldCreditRef).join(newCreditRef);
+      notesChanged = true;
+    }
+
+    if (creditRefChanged || receiptNoChanged || notesChanged) {
+      chronoCreditUpdates.push({
+        id: cr.id,
+        ...(creditRefChanged ? { newCreditRef } : {}),
+        ...(receiptNoChanged && receiptLink ? { newReceiptNo: receiptLink.newReceiptNo } : {}),
+        ...(notesChanged ? { newNotes: clipStr(nextNotes, LIMITS.notes) } : {}),
+      });
+    }
+
+    // Keep Credit Repayment pos_accounts entries synced when creditRef changes
+    if (creditRefChanged && oldCreditRef) {
+      const oldUpper = oldCreditRef.toUpperCase();
+      for (const acc of data.posAccounts || []) {
+        if (claimedAcctIds.has(acc.id) || claimedRepayAcctIds.has(acc.id)) continue;
+        if (acc.entryType !== 'Credit Repayment') continue;
+        const refMatch = (acc.refNo || '').toUpperCase().includes(oldUpper);
+        const descMatch = (acc.description || '').toUpperCase().includes(oldUpper);
+        if (!refMatch && !descMatch) continue;
+
+        claimedRepayAcctIds.add(acc.id);
+        const nextRefNo = refMatch
+          ? clipStr((acc.refNo || '').split(oldCreditRef).join(newCreditRef), LIMITS.code) || acc.refNo
+          : acc.refNo;
+        const nextDesc = descMatch
+          ? clipStr((acc.description || '').split(oldCreditRef).join(newCreditRef), LIMITS.description) ||
+            acc.description
+          : acc.description;
+        if (nextRefNo !== acc.refNo || nextDesc !== acc.description) {
+          posAccountUpdateMap.set(acc.id, {
+            id: acc.id,
+            newRefNo: nextRefNo,
+            newDescription: nextDesc,
+          });
+        }
+      }
+    }
+  });
+
+  // 7h. Remaining POS Accounts / Cashbook entries (gap-free ACC-101+, FLT-1001+, CAP-1001+, and duplicate prevention)
+  const usedAccountRefs = new Set<string>();
+  for (const acc of data.posAccounts || []) {
+    if (!claimedAcctIds.has(acc.id) && !claimedRepayAcctIds.has(acc.id)) continue;
+    const planned = posAccountUpdateMap.get(acc.id);
+    const effectiveRef = (planned ? planned.newRefNo : acc.refNo || '').trim().toUpperCase();
+    if (effectiveRef) usedAccountRefs.add(effectiveRef);
+  }
+  const remainingAccounts = [...(data.posAccounts || [])]
+    .filter((acc) => !claimedAcctIds.has(acc.id) && !claimedRepayAcctIds.has(acc.id))
+    .sort(compareChronological);
+
+  let accSeq = 101;
+  let fltSeq = 1001;
+  let capSeq = 1001;
+  for (const acc of remainingAccounts) {
+    const trimmedRef = (acc.refNo || '').trim();
+    const upperRef = trimmedRef.toUpperCase();
+    let candidateRef = trimmedRef;
+
+    if (!trimmedRef || /^ACC-\d+$/i.test(trimmedRef)) {
+      candidateRef = `ACC-${String(accSeq).padStart(3, '0')}`;
+      while (usedAccountRefs.has(candidateRef.toUpperCase())) {
+        accSeq += 1;
+        candidateRef = `ACC-${String(accSeq).padStart(3, '0')}`;
+      }
+      accSeq += 1;
+    } else if (/^FLT-\d+$/i.test(trimmedRef)) {
+      candidateRef = `FLT-${String(fltSeq).padStart(4, '0')}`;
+      while (usedAccountRefs.has(candidateRef.toUpperCase())) {
+        fltSeq += 1;
+        candidateRef = `FLT-${String(fltSeq).padStart(4, '0')}`;
+      }
+      fltSeq += 1;
+    } else if (/^CAP-\d+$/i.test(trimmedRef)) {
+      candidateRef = `CAP-${String(capSeq).padStart(4, '0')}`;
+      while (usedAccountRefs.has(candidateRef.toUpperCase())) {
+        capSeq += 1;
+        candidateRef = `CAP-${String(capSeq).padStart(4, '0')}`;
+      }
+      capSeq += 1;
+    } else if (usedAccountRefs.has(upperRef)) {
+      let suffix = 2;
+      const base = trimmedRef.slice(0, LIMITS.code - 4);
+      candidateRef = `${base}-${suffix}`;
+      while (usedAccountRefs.has(candidateRef.toUpperCase())) {
+        suffix += 1;
+        candidateRef = `${base}-${suffix}`;
+      }
+    }
+
+    usedAccountRefs.add(candidateRef.toUpperCase());
+    if (acc.refNo !== candidateRef) {
+      posAccountUpdateMap.set(acc.id, {
+        id: acc.id,
+        newRefNo: candidateRef,
+        newDescription: acc.description || candidateRef,
+      });
+    }
+  }
+
+  // 7i. Directory Sheets: Customers (CUS-001+), Suppliers (SUP-001+), Staff (EMP-01+)
+  const sortedCustomers = [...(data.customers || [])].sort((a, b) => {
+    const ma = getTimestampMillis(a.createdAt);
+    const mb = getTimestampMillis(b.createdAt);
+    if (ma > 0 && mb > 0 && ma !== mb) return ma - mb;
+    if (ma !== mb) return ma > 0 ? -1 : 1;
+    const cmp = (a.code || '').localeCompare(b.code || '', undefined, { numeric: true, sensitivity: 'base' });
+    return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
+  });
+  const chronoCustomerUpdates: ChronologicalRefPlan['customerUpdates'] = [];
+  sortedCustomers.forEach((c, idx) => {
+    const newCode = `CUS-${String(1 + idx).padStart(3, '0')}`;
+    if (c.code !== newCode) {
+      chronoCustomerUpdates.push({ id: c.id, oldCode: c.code, newCode });
+    }
+  });
+
+  const sortedSuppliers = [...(data.suppliers || [])].sort((a, b) => {
+    const ma = getTimestampMillis(a.createdAt);
+    const mb = getTimestampMillis(b.createdAt);
+    if (ma > 0 && mb > 0 && ma !== mb) return ma - mb;
+    if (ma !== mb) return ma > 0 ? -1 : 1;
+    const cmp = (a.code || '').localeCompare(b.code || '', undefined, { numeric: true, sensitivity: 'base' });
+    return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
+  });
+  const chronoSupplierUpdates: ChronologicalRefPlan['supplierUpdates'] = [];
+  sortedSuppliers.forEach((s, idx) => {
+    const newCode = `SUP-${String(1 + idx).padStart(3, '0')}`;
+    if (s.code !== newCode) {
+      chronoSupplierUpdates.push({ id: s.id, oldCode: s.code, newCode });
+    }
+  });
+
+  const sortedStaff = [...(data.staff || [])].sort((a, b) => {
+    const da = (a.startDate || '').slice(0, 10);
+    const db = (b.startDate || '').slice(0, 10);
+    if (da && db && da !== db) return da.localeCompare(db);
+    if (da !== db) return da ? -1 : 1;
+    const ma = getTimestampMillis(a.createdAt);
+    const mb = getTimestampMillis(b.createdAt);
+    if (ma > 0 && mb > 0 && ma !== mb) return ma - mb;
+    if (ma !== mb) return ma > 0 ? -1 : 1;
+    const cmp = (a.employeeCode || '').localeCompare(b.employeeCode || '', undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    });
+    return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
+  });
+  const chronoStaffUpdates: ChronologicalRefPlan['staffUpdates'] = [];
+  sortedStaff.forEach((st, idx) => {
+    const newEmployeeCode = `EMP-${String(1 + idx).padStart(2, '0')}`;
+    if (st.employeeCode !== newEmployeeCode) {
+      chronoStaffUpdates.push({ id: st.id, oldEmployeeCode: st.employeeCode, newEmployeeCode });
+    }
   });
 
   const chronoSaleUpdates = Array.from(saleUpdateMap.values());
   const chronoPosAccountUpdates = Array.from(posAccountUpdateMap.values());
-  const chronoCreditUpdates = Array.from(creditUpdateMap.values());
 
   const chronologicalRefPlan: ChronologicalRefPlan = {
     totalChanges:
@@ -619,7 +1055,11 @@ export function planLedgerAutomation(data: WorkbookData): AutomationPlan {
       chronoPosReceiptUpdates.length +
       chronoInventoryUpdates.length +
       chronoPosAccountUpdates.length +
-      chronoCreditUpdates.length,
+      chronoCreditUpdates.length +
+      chronoOnlineOrderUpdates.length +
+      chronoCustomerUpdates.length +
+      chronoSupplierUpdates.length +
+      chronoStaffUpdates.length,
     expenseUpdates: chronoExpenseUpdates,
     saleUpdates: chronoSaleUpdates,
     purchaseUpdates: chronoPurchaseUpdates,
@@ -627,6 +1067,10 @@ export function planLedgerAutomation(data: WorkbookData): AutomationPlan {
     inventoryUpdates: chronoInventoryUpdates,
     posAccountUpdates: chronoPosAccountUpdates,
     creditUpdates: chronoCreditUpdates,
+    onlineOrderUpdates: chronoOnlineOrderUpdates,
+    customerUpdates: chronoCustomerUpdates,
+    supplierUpdates: chronoSupplierUpdates,
+    staffUpdates: chronoStaffUpdates,
   };
 
   // Keep skuRenumberPlan only for duplicate SKU fallback when not already covered above
@@ -862,11 +1306,23 @@ export function planLedgerAutomation(data: WorkbookData): AutomationPlan {
       parts.push(`${chronologicalRefPlan.posReceiptUpdates.length} POS`);
     if (chronologicalRefPlan.inventoryUpdates.length > 0)
       parts.push(`${chronologicalRefPlan.inventoryUpdates.length} SKU`);
+    if (chronologicalRefPlan.onlineOrderUpdates.length > 0)
+      parts.push(`${chronologicalRefPlan.onlineOrderUpdates.length} Order`);
+    if (chronologicalRefPlan.creditUpdates.length > 0)
+      parts.push(`${chronologicalRefPlan.creditUpdates.length} Credit`);
+    if (chronologicalRefPlan.posAccountUpdates.length > 0)
+      parts.push(`${chronologicalRefPlan.posAccountUpdates.length} Cashbook`);
+    if (chronologicalRefPlan.customerUpdates.length > 0)
+      parts.push(`${chronologicalRefPlan.customerUpdates.length} Customer`);
+    if (chronologicalRefPlan.supplierUpdates.length > 0)
+      parts.push(`${chronologicalRefPlan.supplierUpdates.length} Supplier`);
+    if (chronologicalRefPlan.staffUpdates.length > 0)
+      parts.push(`${chronologicalRefPlan.staffUpdates.length} Staff`);
     tasks.push({
       kind: 'chronological_refs',
       label: 'Re-arrange Reference Numbers by Date & Time',
       description:
-        'Order EXP-, RCP-, PO-, POS-, and GRN- reference numbers chronologically and keep cross-sheet links synced.',
+        'Order all sheet reference numbers chronologically without duplicates, replacing deleted or voided slots automatically.',
       sheet: 'sales',
       count: chronologicalRefPlan.totalChanges,
       samples: parts.slice(0, 5),

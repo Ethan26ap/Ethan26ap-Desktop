@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Download, MessageCircle, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import {
   compareChronological,
@@ -80,6 +80,7 @@ export const ExpensesSheet: React.FC<ExpensesSheetProps> = ({
   const [statusFilter, setStatusFilter] = useState<'All' | ExpenseStatus>('All');
 
   const [refNo, setRefNo] = useState(() => makeNextRef(expenses));
+  const [refTouched, setRefTouched] = useState(false);
   const [date, setDate] = useState(todayISO());
   const [vendor, setVendor] = useState('');
   const [category, setCategory] = useState(EXPENSE_CATEGORIES[0]);
@@ -89,8 +90,25 @@ export const ExpensesSheet: React.FC<ExpensesSheetProps> = ({
   const [status, setStatus] = useState<ExpenseStatus>('Paid');
   const [notes, setNotes] = useState('');
 
+  useEffect(() => {
+    if (!editingId && !refTouched) {
+      setRefNo(makeNextRef(expenses));
+    }
+  }, [expenses, editingId, refTouched]);
+
+  const duplicateRefExpense = useMemo(() => {
+    const clean = refNo.trim().toUpperCase();
+    if (!clean) return null;
+    return (
+      expenses.find(
+        (e) => e.id !== editingId && (e.refNo || '').trim().toUpperCase() === clean
+      ) || null
+    );
+  }, [expenses, refNo, editingId]);
+
   const resetForm = (nextRows = expenses) => {
     setEditingId(null);
+    setRefTouched(false);
     setRefNo(makeNextRef(nextRows));
     setDate(todayISO());
     setVendor('');
@@ -104,6 +122,7 @@ export const ExpensesSheet: React.FC<ExpensesSheetProps> = ({
 
   const handleEdit = (row: ExpenseRecord) => {
     setEditingId(row.id);
+    setRefTouched(true);
     setRefNo(row.refNo);
     setDate(row.date);
     setVendor(row.vendor);
@@ -119,7 +138,7 @@ export const ExpensesSheet: React.FC<ExpensesSheetProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!vendor.trim() || !description.trim()) return;
+    if (!vendor.trim() || !description.trim() || duplicateRefExpense) return;
     setSaving(true);
     try {
       await onSave(
@@ -242,14 +261,24 @@ export const ExpensesSheet: React.FC<ExpensesSheetProps> = ({
           <form onSubmit={handleSubmit} className="p-6 space-y-5">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <FormField label="Reference No." required>
-                <input
-                  type="text"
-                  required
-                  maxLength={LIMITS.code}
-                  value={refNo}
-                  onChange={(e) => setRefNo(e.target.value)}
-                  className={`${inputClass} font-mono`}
-                />
+                <div className="space-y-1">
+                  <input
+                    type="text"
+                    required
+                    maxLength={LIMITS.code}
+                    value={refNo}
+                    onChange={(e) => {
+                      setRefTouched(true);
+                      setRefNo(e.target.value);
+                    }}
+                    className={`${inputClass} font-mono ${duplicateRefExpense ? 'border-rose-400 focus:border-rose-500' : ''}`}
+                  />
+                  {duplicateRefExpense && (
+                    <p className="text-[11px] font-medium text-rose-700">
+                      Ref {duplicateRefExpense.refNo} already exists.
+                    </p>
+                  )}
+                </div>
               </FormField>
               <FormField label="Expense Date" required>
                 <input
