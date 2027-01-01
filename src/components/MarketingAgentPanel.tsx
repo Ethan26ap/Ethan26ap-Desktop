@@ -24,22 +24,25 @@ import { formatMoney } from '../lib/formatters';
 import {
   buildPaidAdPlan,
   computeChannelAttribution,
+  copyPngDataUrl,
   DEFAULT_STORE_NAME,
   deleteSavedMarketingPlan,
   downloadDataUrl,
   downloadTextFile,
   evaluateOfferSafety,
-  formatPlanText,
   generateOfflineMarketingPlan,
   getPromotableProducts,
   loadMarketingPrefs,
   loadSavedMarketingPlans,
   MARKETING_AUDIENCES,
   MARKETING_PLATFORMS,
-  renderMarketingPosterDataUrl,
+  renderMarketingPosterWithPhotoDataUrl,
   saveMarketingPlanLocally,
   saveMarketingPrefs,
   segmentConsentCustomers,
+  shareImageAsset,
+  STORE_PROMO_PHOTO_DESCRIPTION,
+  STORE_PROMO_PHOTO_PATH,
   type MarketingAudience,
   type MarketingCalendarItem,
   type MarketingContentType,
@@ -99,6 +102,8 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [optingOutId, setOptingOutId] = useState<string | null>(null);
   const [posterPreview, setPosterPreview] = useState<{ title: string; dataUrl: string; filename: string } | null>(null);
+  const [posterBusyId, setPosterBusyId] = useState<string | null>(null);
+  const [photoLoadError, setPhotoLoadError] = useState<boolean>(false);
   const [selectedOfferProductId, setSelectedOfferProductId] = useState<string>('');
 
   useEffect(() => {
@@ -143,8 +148,8 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
   const channelRows = useMemo(() => computeChannelAttribution(data), [data]);
 
   const livePaidAds = useMemo(
-    () => buildPaidAdPlan(prefs.adBudgetUgx, prefs.storeLocation, prefs.selectedAudiences, selectedProducts),
-    [prefs.adBudgetUgx, prefs.storeLocation, prefs.selectedAudiences, selectedProducts]
+    () => buildPaidAdPlan(prefs.adBudgetUgx, prefs.storeLocation, prefs.selectedAudiences, selectedProducts, prefs.includeStorePhoto),
+    [prefs.adBudgetUgx, prefs.storeLocation, prefs.selectedAudiences, selectedProducts, prefs.includeStorePhoto]
   );
 
   useEffect(() => {
@@ -165,28 +170,14 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
     window.setTimeout(() => setNoticeMsg((cur) => (cur === msg ? null : cur)), 3200);
   };
 
-  const copyText = async (key: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+  const handleCopyPngDataUrl = async (key: string, dataUrl: string) => {
+    const outcome = await copyPngDataUrl(dataUrl);
+    if (outcome === 'copied') {
       setCopiedKey(key);
       window.setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 2000);
-    } catch {
-      setErrorMsg('Clipboard access was blocked. Use Download instead.');
+      return;
     }
-  };
-
-  const shareText = async (title: string, text: string, key: string) => {
-    try {
-      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-        await navigator.share({ title, text });
-        return;
-      }
-      await copyText(key, text);
-      flashNotice('Sharing is not supported in this browser — draft copied to clipboard.');
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
-      await copyText(key, text);
-    }
+    flashNotice('PNG clipboard copy is not supported in this browser — use Share PNG or Download PNG.');
   };
 
   const toggleAudience = (aud: MarketingAudience) => {
@@ -218,6 +209,7 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
       discountPct: prefs.offerDiscountPct,
       missingExpenses: stockInfo.missingExpenses,
       excludedOutOfStockCount: stockInfo.excludedOutOfStockCount,
+      includeStorePhoto: prefs.includeStorePhoto,
     });
     setActivePlan(plan);
     const nextSaved = saveMarketingPlanLocally(ownerKey, plan);
@@ -256,6 +248,8 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
           budgetUgx: prefs.adBudgetUgx,
           discountPct: prefs.offerDiscountPct,
           audiences: prefs.selectedAudiences,
+          storePhotoAvailable: prefs.includeStorePhoto,
+          storePhotoDescription: STORE_PROMO_PHOTO_DESCRIPTION,
           products: selectedProducts.slice(0, 15).map((p) => ({
             name: p.name,
             unit: p.unit,
@@ -295,9 +289,8 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
           productByName.get(rawProdName.trim().toLowerCase()) ||
           selectedProducts.find((p) => rawProdName.toLowerCase().includes(p.name.toLowerCase())) ||
           selectedProducts[idx % selectedProducts.length];
-        const rawType = String(raw.contentType || 'post');
-        const contentType: MarketingContentType =
-          rawType === 'video_script' || rawType === 'poster' || rawType === 'offer' ? rawType : 'post';
+        const rawType = String(raw.contentType || 'poster');
+        const contentType: MarketingContentType = rawType === 'offer' ? 'offer' : 'poster';
         const rawPlatform = String(raw.platform || 'WhatsApp Status');
         const platform: MarketingPlatform = (MARKETING_PLATFORMS as readonly string[]).includes(rawPlatform)
           ? (rawPlatform as MarketingPlatform)
@@ -390,56 +383,156 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
     }
   };
 
-  const handleOpenPoster = (item: MarketingCalendarItem) => {
-    const dataUrl = renderMarketingPosterDataUrl(item, storeName, prefs.storeLocation, currency);
-    if (!dataUrl) {
-      setErrorMsg('Could not render poster image on this device.');
-      return;
-    }
-    setPosterPreview({
-      title: `${item.day} — ${item.productName}`,
-      dataUrl,
-      filename: `${sanitizeSlug(storeName)}-${sanitizeSlug(item.productName)}-${sanitizeSlug(item.day)}.png`,
-    });
-  };
+  const activePhotoSrc = prefs.includeStorePhoto && !photoLoadError ? STORE_PROMO_PHOTO_PATH : null;
 
-  const handleDownloadPoster = (item: MarketingCalendarItem) => {
-    const dataUrl = renderMarketingPosterDataUrl(item, storeName, prefs.storeLocation, currency);
-    if (!dataUrl) return;
-    downloadDataUrl(
-      dataUrl,
-      `${sanitizeSlug(storeName)}-${sanitizeSlug(item.productName)}-${sanitizeSlug(item.day)}.png`
+  const posterFilename = (item: MarketingCalendarItem) =>
+    `${sanitizeSlug(storeName)}-${sanitizeSlug(item.platform)}-${sanitizeSlug(item.productName)}-${sanitizeSlug(item.day)}.png`;
+
+  const renderPosterForItem = async (item: MarketingCalendarItem) => {
+    return renderMarketingPosterWithPhotoDataUrl(
+      item,
+      storeName,
+      prefs.storeLocation,
+      currency,
+      activePhotoSrc
     );
   };
 
-  const formatItemText = (item: MarketingCalendarItem) => {
-    const lines: string[] = [
-      `[${item.day}] ${item.platform} — ${CONTENT_TYPE_LABEL[item.contentType]} for ${item.audience}`,
-      `Product: ${item.productName} (${formatMoney(item.sellingPrice, currency)})`,
-    ];
-    if (langView !== 'lg') {
-      lines.push('', 'ENGLISH:', item.englishText);
+  const handleOpenPoster = async (item: MarketingCalendarItem, busyKey = item.id) => {
+    setPosterBusyId(busyKey);
+    try {
+      const dataUrl = await renderPosterForItem(item);
+      if (!dataUrl) {
+        setErrorMsg('Could not render poster PNG on this device.');
+        return;
+      }
+      setPosterPreview({
+        title: `${item.platform} — ${item.productName}`,
+        dataUrl,
+        filename: posterFilename(item),
+      });
+    } finally {
+      setPosterBusyId(null);
     }
-    if (langView !== 'en') {
-      lines.push('', 'LUGANDA:', item.lugandaText);
-    }
-    lines.push('', `CTA: ${item.callToAction}`);
-    if (item.safety?.warning) {
-      lines.push('', `SAFETY WARNING: ${item.safety.warning}`);
-    }
-    return lines.join('\n');
   };
 
-  const buildCustomerOfferMessage = (customer: CustomerRecord): string => {
+  const handleDownloadPoster = async (item: MarketingCalendarItem, busyKey = item.id) => {
+    setPosterBusyId(busyKey);
+    try {
+      const dataUrl = await renderPosterForItem(item);
+      if (!dataUrl) {
+        setErrorMsg('Could not render poster PNG on this device.');
+        return;
+      }
+      downloadDataUrl(dataUrl, posterFilename(item));
+    } finally {
+      setPosterBusyId(null);
+    }
+  };
+
+  const handleCopyPosterItem = async (item: MarketingCalendarItem, copyId: string, busyKey = item.id) => {
+    setPosterBusyId(busyKey);
+    try {
+      const dataUrl = await renderPosterForItem(item);
+      if (!dataUrl) {
+        setErrorMsg('Could not render poster PNG on this device.');
+        return;
+      }
+      await handleCopyPngDataUrl(copyId, dataUrl);
+    } finally {
+      setPosterBusyId(null);
+    }
+  };
+
+  const handleShareImage = async (src: string, filename: string) => {
+    try {
+      const outcome = await shareImageAsset({ src, filename, imageOnly: true });
+      flashNotice(
+        outcome === 'shared'
+          ? 'Shared poster PNG.'
+          : `Saved ${filename} — attach the poster PNG directly on any platform.`
+      );
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      setErrorMsg('Unable to share poster PNG on this device.');
+    }
+  };
+
+  const handleSharePoster = async (item: MarketingCalendarItem, busyKey = item.id) => {
+    setPosterBusyId(busyKey);
+    try {
+      const dataUrl = await renderPosterForItem(item);
+      if (!dataUrl) {
+        setErrorMsg('Could not render poster PNG on this device.');
+        return;
+      }
+      await handleShareImage(dataUrl, posterFilename(item));
+    } finally {
+      setPosterBusyId(null);
+    }
+  };
+
+  const buildStoreShowcaseItem = (): MarketingCalendarItem => {
+    const prod = selectedProducts[0];
+    const price = prod?.sellingPrice ?? 0;
+    const unitLabel = prod?.unit ?? 'unit';
+    const priceStr = prod ? `${formatMoney(price, currency)} / ${unitLabel}` : 'Fresh Market Prices';
+    return {
+      id: 'store-showcase-poster',
+      day: 'This Week',
+      platform: 'WhatsApp Status',
+      contentType: 'poster',
+      audience: prefs.selectedAudiences[0] || 'Households',
+      productName: prod ? prod.name : 'Fresh Grains & Produce',
+      sellingPrice: price,
+      offerDiscountPct: 0,
+      title: `${storeName} Showcase Poster`,
+      englishText: prod
+        ? `Visit ${storeName} at ${prefs.storeLocation} for ${prod.name} (${priceStr}) and fresh daily produce.`
+        : `Visit ${storeName} at ${prefs.storeLocation} for fresh grains and farm produce every day.`,
+      lugandaText: prod
+        ? `Tukyalire e ${storeName} (${prefs.storeLocation}) ofune ${prod.name} ku ${priceStr}.`
+        : `Tukyalire e ${storeName} (${prefs.storeLocation}) ofune emmere empya buli lunaku.`,
+      visualBrief: '1080×1080 PNG store showcase poster',
+      callToAction: `Visit ${storeName} at ${prefs.storeLocation}.`,
+    };
+  };
+
+  const buildCustomerOfferPosterItem = (customer: CustomerRecord): MarketingCalendarItem | null => {
+    if (!activeOfferProduct) return null;
+    const safety = evaluateOfferSafety(activeOfferProduct, prefs.offerDiscountPct, currency);
+    const priceTxt =
+      prefs.offerDiscountPct > 0
+        ? `${formatMoney(safety.offerPrice, currency)} / ${activeOfferProduct.unit} (was ${formatMoney(activeOfferProduct.sellingPrice, currency)})`
+        : `${formatMoney(activeOfferProduct.sellingPrice, currency)} / ${activeOfferProduct.unit}`;
+    return {
+      id: `offer-${customer.id}`,
+      day: 'Special Offer',
+      platform: 'WhatsApp Status',
+      contentType: 'offer',
+      audience: prefs.selectedAudiences[0] || 'Households',
+      productName: activeOfferProduct.name,
+      sellingPrice: activeOfferProduct.sellingPrice,
+      offerDiscountPct: prefs.offerDiscountPct,
+      title: `Offer Poster: ${activeOfferProduct.name}`,
+      englishText: `${activeOfferProduct.name} in stock at ${storeName} (${prefs.storeLocation}) — ${priceTxt}. Come early while stock lasts!`,
+      lugandaText: `${activeOfferProduct.name} eri mu sitowa e ${storeName} (${prefs.storeLocation}) ku ${priceTxt}.`,
+      visualBrief: '1080×1080 PNG offer poster',
+      callToAction: `Visit ${storeName} at ${prefs.storeLocation}.`,
+      safety,
+    };
+  };
+
+  const buildCustomerOfferSummary = (customer: CustomerRecord): string => {
     if (!activeOfferProduct) {
-      return `Hello ${customer.name}, thank you for choosing ${storeName} at ${prefs.storeLocation}. Visit us this week for fresh grain & produce! Reply STOP to opt out of offers.`;
+      return `Add an in-stock product in Inventory to generate an offer poster PNG for ${customer.name}.`;
     }
     const safety = evaluateOfferSafety(activeOfferProduct, prefs.offerDiscountPct, currency);
     const priceTxt =
       prefs.offerDiscountPct > 0
         ? `${formatMoney(safety.offerPrice, currency)} / ${activeOfferProduct.unit} (was ${formatMoney(activeOfferProduct.sellingPrice, currency)})`
         : `${formatMoney(activeOfferProduct.sellingPrice, currency)} / ${activeOfferProduct.unit}`;
-    return `Hello ${customer.name}, ${activeOfferProduct.name} is in stock at ${storeName} (${prefs.storeLocation}) at ${priceTxt}. Come early while stock lasts!\nOli otya ${customer.name}, ${activeOfferProduct.name} eri mu sitowa e ${storeName} ku ${priceTxt}.\nReply STOP anytime to opt out of offers.`;
+    return `Offer Poster PNG for ${customer.name}: ${activeOfferProduct.name} at ${priceTxt} (includes STOP opt-out footer).`;
   };
 
   const handleOptOutCustomer = async (customer: CustomerRecord) => {
@@ -490,12 +583,79 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
             <span className="text-xs font-semibold text-[#0F766E]">· Drafts only</span>
           </div>
           <p className="text-xs text-[#4E2B16]">
-            {storeName} · {prefs.storeLocation} · Bilingual English &amp; Luganda · Promotes in-stock items only
+            {storeName} · {prefs.storeLocation} · Shares 1080×1080 Poster PNGs only across all 6 platforms · Bilingual English &amp; Luganda
           </p>
         </div>
         <div className="inline-flex items-center gap-1.5 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5">
           <ShieldCheck className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
-          <span>Never posts, messages, or spends money without your approval.</span>
+          <span>Shares Poster PNGs only — never posts, messages, or spends money without your approval.</span>
+        </div>
+      </div>
+
+      {/* Store Promotional Photo Card */}
+      <div className="border border-slate-200 rounded-xl bg-white overflow-hidden grid grid-cols-1 sm:grid-cols-12 items-stretch">
+        <div className="sm:col-span-4 bg-slate-100 min-h-[140px] relative">
+          {!photoLoadError ? (
+            <img
+              src={STORE_PROMO_PHOTO_PATH}
+              alt={`${storeName} produce shelves and grain sacks`}
+              referrerPolicy="no-referrer"
+              onError={() => setPhotoLoadError(true)}
+              className="w-full h-full object-cover sm:max-h-[185px]"
+            />
+          ) : (
+            <div className="w-full h-full min-h-[140px] flex flex-col items-center justify-center p-4 text-center text-xs text-slate-600">
+              <FileImage className="w-6 h-6 text-[#0F766E] mb-1.5" />
+              <span>Store promotional photo</span>
+            </div>
+          )}
+        </div>
+        <div className="sm:col-span-8 p-4 flex flex-col justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="font-display text-sm font-bold text-[#1C0E05]">
+                Store promotional photo
+              </h4>
+              <span className="text-[11px] font-semibold text-[#0F766E]">
+                {prefs.includeStorePhoto ? 'Active in poster PNGs' : 'Paused'}
+              </span>
+            </div>
+            <p className="text-xs text-[#4E2B16] leading-relaxed">
+              Your store aisle photo is embedded automatically into downloadable and shareable 1080×1080 PNG posters for all platforms. Works online and offline.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-[#1C0E05] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={prefs.includeStorePhoto}
+                onChange={(e) => updatePrefs({ includeStorePhoto: e.target.checked })}
+                className="w-4 h-4 accent-[#0F766E]"
+              />
+              <span>Use in poster PNGs</span>
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={posterBusyId === 'store-showcase'}
+                onClick={() => void handleSharePoster(buildStoreShowcaseItem(), 'store-showcase')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-xs font-semibold text-[#1C0E05] whitespace-nowrap cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>{posterBusyId === 'store-showcase' ? 'Rendering...' : 'Share Poster PNG'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={posterBusyId === 'store-showcase'}
+                onClick={() => void handleDownloadPoster(buildStoreShowcaseItem(), 'store-showcase')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download Poster PNG</span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -664,35 +824,38 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
                 <Save className="w-3.5 h-3.5" />
                 <span>Save</span>
               </button>
-              <button
-                type="button"
-                onClick={() => void copyText('full-plan', formatPlanText(activePlan))}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-[#1C0E05] cursor-pointer"
-              >
-                {copiedKey === 'full-plan' ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <ClipboardCopy className="w-3.5 h-3.5" />}
-                <span>{copiedKey === 'full-plan' ? 'Copied' : 'Copy all'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void shareText(`${storeName} Marketing Plan`, formatPlanText(activePlan), 'share-plan')}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-[#1C0E05] cursor-pointer"
-              >
-                <Share2 className="w-3.5 h-3.5" />
-                <span>Share</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  downloadTextFile(
-                    formatPlanText(activePlan),
-                    `${sanitizeSlug(storeName)}-marketing-plan-${activePlan.weekLabel.replace(/[^0-9-]/g, '') || 'week'}.txt`
-                  )
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-[#1C0E05] cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download</span>
-              </button>
+              {(displayedCalendar[0] || activePlan.calendar[0]) && (
+                <>
+                  <button
+                    type="button"
+                    disabled={posterBusyId === 'featured-plan-poster'}
+                    onClick={() =>
+                      void handleSharePoster(
+                        displayedCalendar[0] || activePlan.calendar[0],
+                        'featured-plan-poster'
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-xs font-medium text-[#1C0E05] cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>{posterBusyId === 'featured-plan-poster' ? 'Rendering...' : 'Share Featured PNG'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={posterBusyId === 'featured-plan-poster'}
+                    onClick={() =>
+                      void handleDownloadPoster(
+                        displayedCalendar[0] || activePlan.calendar[0],
+                        'featured-plan-poster'
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-xs font-medium text-[#1C0E05] cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download Featured PNG</span>
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -753,7 +916,7 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
           {(
             [
               { id: 'calendar', label: 'Weekly Calendar', icon: Calendar },
-              { id: 'posters', label: 'Posters & Scripts', icon: FileImage },
+              { id: 'posters', label: 'Poster PNGs', icon: FileImage },
               { id: 'ads', label: 'Paid Ads', icon: Megaphone },
               { id: 'consent', label: `Consent (${consent.optedIn.length})`, icon: Users },
               { id: 'channels', label: 'Channel Profit', icon: TrendingUp },
@@ -834,9 +997,7 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
               )}
 
               <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
-                {displayedCalendar.map((item) => {
-                  const txt = formatItemText(item);
-                  return (
+                {displayedCalendar.map((item) => (
                     <article key={item.id} className="p-4 bg-white space-y-3">
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="space-y-0.5">
@@ -871,122 +1032,152 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
                       <div className={`grid grid-cols-1 ${langView === 'both' ? 'md:grid-cols-2' : ''} gap-3 text-xs`}>
                         {langView !== 'lg' && (
                           <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                            <div className="font-bold text-[#4E2B16] uppercase text-[10px]">English</div>
+                            <div className="font-bold text-[#4E2B16] uppercase text-[10px]">Poster Copy — English</div>
                             <p className="text-[#1C0E05] whitespace-pre-line leading-relaxed">{item.englishText}</p>
                           </div>
                         )}
                         {langView !== 'en' && (
                           <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                            <div className="font-bold text-[#4E2B16] uppercase text-[10px]">Luganda</div>
+                            <div className="font-bold text-[#4E2B16] uppercase text-[10px]">Poster Copy — Luganda</div>
                             <p className="text-[#1C0E05] whitespace-pre-line leading-relaxed">{item.lugandaText}</p>
                           </div>
                         )}
                       </div>
 
                       <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
-                        <span><strong>Visual:</strong> {item.visualBrief}</span>
-                        <span><strong>CTA:</strong> {item.callToAction}</span>
+                        <span><strong>Poster Layout:</strong> {item.visualBrief}</span>
                       </div>
 
                       <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                         <button
                           type="button"
-                          onClick={() => handleOpenPoster(item)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-[#1C0E05] cursor-pointer"
+                          disabled={posterBusyId === item.id}
+                          onClick={() => void handleOpenPoster(item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-xs font-medium text-[#1C0E05] cursor-pointer"
                         >
                           <FileImage className="w-3.5 h-3.5 text-[#0F766E]" />
-                          <span>Poster PNG</span>
+                          <span>{posterBusyId === item.id ? 'Rendering...' : 'Preview PNG'}</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => void copyText(item.id, txt)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-[#1C0E05] cursor-pointer"
+                          disabled={posterBusyId === item.id}
+                          onClick={() => void handleCopyPosterItem(item, item.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-xs font-medium text-[#1C0E05] cursor-pointer"
                         >
                           {copiedKey === item.id ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <ClipboardCopy className="w-3.5 h-3.5" />}
-                          <span>{copiedKey === item.id ? 'Copied' : 'Copy'}</span>
+                          <span>{copiedKey === item.id ? 'PNG Copied' : 'Copy PNG'}</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => void shareText(item.title, txt, `sh-${item.id}`)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-[#1C0E05] cursor-pointer"
+                          disabled={posterBusyId === item.id}
+                          onClick={() => void handleSharePoster(item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-xs font-medium text-[#1C0E05] cursor-pointer"
                         >
                           <Share2 className="w-3.5 h-3.5" />
-                          <span>Share</span>
+                          <span>Share Poster PNG</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            downloadTextFile(
-                              txt,
-                              `${sanitizeSlug(item.day)}-${sanitizeSlug(item.productName)}.txt`
-                            )
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer"
+                          disabled={posterBusyId === item.id}
+                          onClick={() => void handleDownloadPoster(item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          <span>Download</span>
+                          <span>Download PNG</span>
                         </button>
                       </div>
                     </article>
-                  );
-                })}
+                ))}
               </div>
             </>
           )}
         </div>
       )}
 
-      {/* Sub-Tab 2: Posters & Video Scripts */}
+      {/* Sub-Tab 2: Poster PNGs */}
       {subTab === 'posters' && (
         <div className="space-y-4">
           {!activePlan || activePlan.calendar.length === 0 ? (
             <p className="text-xs text-slate-500 py-8 text-center">
-              Generate a weekly plan above to preview and download posters, offers, and short video scripts.
+              Generate a weekly plan above to preview, share, and download PNG posters across all 6 platforms.
             </p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {activePlan.calendar.map((item) => (
-                <div key={item.id} className="border border-slate-200 rounded-xl p-4 bg-white space-y-3 flex flex-col justify-between">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs text-[#4E2B16]">
-                      <span className="font-semibold">{CONTENT_TYPE_LABEL[item.contentType]} · {item.platform}</span>
-                      <span className="font-mono tabular-nums font-bold text-[#1C0E05]">
-                        {formatMoney(item.offerDiscountPct && item.safety ? item.safety.offerPrice : item.sellingPrice, currency)}
-                      </span>
+                <div key={item.id} className="border border-slate-200 rounded-xl overflow-hidden bg-white flex flex-col justify-between">
+                  {prefs.includeStorePhoto && !photoLoadError && (
+                    <div className="relative h-32 bg-slate-100">
+                      <img
+                        src={STORE_PROMO_PHOTO_PATH}
+                        alt={`${storeName} ${item.productName} poster visual`}
+                        referrerPolicy="no-referrer"
+                        onError={() => setPhotoLoadError(true)}
+                        className="w-full h-full object-cover"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent flex flex-col justify-end p-3 text-white">
+                        <div className="text-[11px] font-medium text-emerald-200 truncate">
+                          {item.platform} · For {item.audience}
+                        </div>
+                        <div className="font-display text-sm font-bold leading-tight truncate">
+                          {item.productName} — {formatMoney(item.offerDiscountPct && item.safety ? item.safety.offerPrice : item.sellingPrice, currency)}
+                        </div>
+                      </div>
                     </div>
-                    <h4 className="font-display text-sm font-bold text-[#1C0E05]">{item.title}</h4>
-                    {langView !== 'lg' && (
-                      <p className="text-xs text-[#3E200F] whitespace-pre-line leading-relaxed">{item.englishText}</p>
-                    )}
-                    {langView !== 'en' && (
-                      <p className="text-xs text-[#4E2B16] border-t border-slate-100 pt-2 whitespace-pre-line leading-relaxed">{item.lugandaText}</p>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenPoster(item)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-[#1C0E05] cursor-pointer"
-                    >
-                      <FileImage className="w-3.5 h-3.5 text-[#0F766E]" />
-                      <span>Preview Poster</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadPoster(item)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Download PNG</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void copyText(`ps-${item.id}`, formatItemText(item))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-[#1C0E05] cursor-pointer"
-                    >
-                      {copiedKey === `ps-${item.id}` ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <ClipboardCopy className="w-3.5 h-3.5" />}
-                      <span>{copiedKey === `ps-${item.id}` ? 'Copied' : 'Copy'}</span>
-                    </button>
+                  )}
+                  <div className="p-4 space-y-3 flex-1 flex flex-col justify-between">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs text-[#4E2B16]">
+                        <span className="font-semibold">{CONTENT_TYPE_LABEL[item.contentType]} · {item.platform}</span>
+                        <span className="font-mono tabular-nums font-bold text-[#1C0E05]">
+                          {formatMoney(item.offerDiscountPct && item.safety ? item.safety.offerPrice : item.sellingPrice, currency)}
+                        </span>
+                      </div>
+                      <h4 className="font-display text-sm font-bold text-[#1C0E05]">{item.title}</h4>
+                      {langView !== 'lg' && (
+                        <p className="text-xs text-[#3E200F] whitespace-pre-line leading-relaxed">{item.englishText}</p>
+                      )}
+                      {langView !== 'en' && (
+                        <p className="text-xs text-[#4E2B16] border-t border-slate-100 pt-2 whitespace-pre-line leading-relaxed">{item.lugandaText}</p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                      <button
+                        type="button"
+                        disabled={posterBusyId === item.id}
+                        onClick={() => void handleOpenPoster(item)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-xs font-medium text-[#1C0E05] cursor-pointer"
+                      >
+                        <FileImage className="w-3.5 h-3.5 text-[#0F766E]" />
+                        <span>{posterBusyId === item.id ? 'Rendering...' : 'Preview PNG'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={posterBusyId === item.id}
+                        onClick={() => void handleCopyPosterItem(item, `ps-${item.id}`)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-xs font-medium text-[#1C0E05] cursor-pointer"
+                      >
+                        {copiedKey === `ps-${item.id}` ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <ClipboardCopy className="w-3.5 h-3.5" />}
+                        <span>{copiedKey === `ps-${item.id}` ? 'PNG Copied' : 'Copy PNG'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={posterBusyId === item.id}
+                        onClick={() => void handleSharePoster(item)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-xs font-medium text-[#1C0E05] cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Share PNG</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={posterBusyId === item.id}
+                        onClick={() => void handleDownloadPoster(item)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download PNG</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
@@ -1092,8 +1283,9 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
           ) : (
             <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden bg-white">
               {consent.optedIn.map((cust) => {
-                const msg = buildCustomerOfferMessage(cust);
-                const msgKey = `optin-${cust.id}`;
+                const offerSummary = buildCustomerOfferSummary(cust);
+                const offerItem = buildCustomerOfferPosterItem(cust);
+                const busyKey = `cust-offer-${cust.id}`;
                 return (
                   <div key={cust.id} className="p-4 space-y-2 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1116,27 +1308,40 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
                         </button>
                       )}
                     </div>
-                    <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[#1C0E05] whitespace-pre-line">
-                      {msg}
+                    <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[#1C0E05]">
+                      {offerSummary}
                     </div>
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void copyText(msgKey, msg)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-medium text-[#1C0E05] cursor-pointer"
-                      >
-                        {copiedKey === msgKey ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <ClipboardCopy className="w-3.5 h-3.5" />}
-                        <span>{copiedKey === msgKey ? 'Copied' : 'Copy'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void shareText(`Offer for ${cust.name}`, msg, `sh-${msgKey}`)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold cursor-pointer"
-                      >
-                        <Share2 className="w-3.5 h-3.5" />
-                        <span>Share</span>
-                      </button>
-                    </div>
+                    {offerItem && (
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={posterBusyId === busyKey}
+                          onClick={() => void handleOpenPoster(offerItem, busyKey)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 font-medium text-[#1C0E05] cursor-pointer"
+                        >
+                          <FileImage className="w-3.5 h-3.5 text-[#0F766E]" />
+                          <span>{posterBusyId === busyKey ? 'Rendering...' : 'Preview Poster PNG'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={posterBusyId === busyKey}
+                          onClick={() => void handleSharePoster(offerItem, busyKey)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 font-medium text-[#1C0E05] cursor-pointer"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>Share Poster PNG</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={posterBusyId === busyKey}
+                          onClick={() => void handleDownloadPoster(offerItem, busyKey)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white font-semibold cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Download PNG</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1234,13 +1439,34 @@ export const MarketingAgentPanel: React.FC<MarketingAgentPanelProps> = ({
             <div className="p-4 bg-slate-100">
               <img src={posterPreview.dataUrl} alt={posterPreview.title} className="w-full h-auto rounded-lg shadow-sm" />
             </div>
-            <div className="px-4 py-3 border-t border-slate-200 flex items-center justify-end gap-2">
+            <div className="px-4 py-3 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setPosterPreview(null)}
                 className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-[#1C0E05] cursor-pointer"
               >
                 Close
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyPngDataUrl('modal-png', posterPreview.dataUrl)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[#1C0E05] text-xs font-semibold cursor-pointer"
+              >
+                {copiedKey === 'modal-png' ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <ClipboardCopy className="w-3.5 h-3.5" />}
+                <span>{copiedKey === 'modal-png' ? 'PNG Copied' : 'Copy PNG'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleShareImage(
+                    posterPreview.dataUrl,
+                    posterPreview.filename
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[#1C0E05] text-xs font-semibold cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share Poster PNG</span>
               </button>
               <button
                 type="button"

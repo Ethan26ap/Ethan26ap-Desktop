@@ -10,6 +10,9 @@ import type {
 
 export const DEFAULT_STORE_NAME = 'Ethan Grain & Produce Store';
 export const DEFAULT_STORE_LOCATION = 'Lumino Market Zone, Busia, Uganda';
+export const STORE_PROMO_PHOTO_PATH = '/assets/aistudio/media_d1fbdfeea5a28a4eda7ab727f30907c8_d1fbdfee.jpg';
+export const STORE_PROMO_PHOTO_DESCRIPTION =
+  'Sunlit retail & wholesale grain and produce store interior showing wooden shelves of fresh papayas, bananas, avocados, tomatoes, leafy greens, and pineapples alongside labeled burlap sacks of maize, beans, millet, and rice with wooden scoops.';
 
 export const MARKETING_PLATFORMS = [
   'WhatsApp Status',
@@ -147,6 +150,7 @@ export interface MarketingPreferences {
   offerDiscountPct: number;
   selectedAudiences: MarketingAudience[];
   selectedProductIds: string[];
+  includeStorePhoto: boolean;
 }
 
 export const DEFAULT_MARKETING_PREFS: MarketingPreferences = {
@@ -155,6 +159,7 @@ export const DEFAULT_MARKETING_PREFS: MarketingPreferences = {
   offerDiscountPct: 0,
   selectedAudiences: [...MARKETING_AUDIENCES],
   selectedProductIds: [],
+  includeStorePhoto: true,
 };
 
 const PLANS_STORAGE_PREFIX = 'ledgersheet_marketing_plans_v1_';
@@ -437,12 +442,14 @@ export function buildPaidAdPlan(
   budgetUgx: number,
   location: string,
   audiences: MarketingAudience[],
-  products: PromotableProduct[]
+  products: PromotableProduct[],
+  includeStorePhoto = true
 ): MarketingPaidAdSuggestion[] {
   const safeBudget = Math.max(0, Math.round(isValidNumber(budgetUgx) ? budgetUgx : 0));
   const loc = (location || DEFAULT_STORE_LOCATION).trim();
   const audText = audiences.length > 0 ? audiences.join(', ') : 'Households, Retailers, Restaurants';
   const topNames = products.slice(0, 3).map((p) => p.name).join(', ') || 'in-stock grain & produce';
+  const photoLead = includeStorePhoto ? 'Attach your store interior photo showing fresh produce shelves & burlap grain sacks. ' : '';
 
   if (safeBudget <= 0) {
     return [
@@ -454,7 +461,7 @@ export function buildPaidAdPlan(
         budgetUgx: 0,
         sharePct: 0,
         duration: '7 days',
-        creativeIdea: `Post daily WhatsApp Status updates, Google Business Profile photos, and Facebook community group notes featuring ${topNames}.`,
+        creativeIdea: `${photoLead}Post daily WhatsApp Status updates, Google Business Profile photos, and Facebook community group notes featuring ${topNames}.`,
         approvalNote: 'Draft only — no ad spend is scheduled until you set a budget and approve.',
       },
     ];
@@ -474,40 +481,40 @@ export function buildPaidAdPlan(
       budgetUgx: fbBudget,
       sharePct: 45,
       duration: '7 days',
-      creativeIdea: `Boost the weekly poster highlighting current stock prices for ${topNames}. Include clear directions to Lumino Market Zone and bulk bag options for schools & retailers.`,
+      creativeIdea: `${photoLead}Boost the weekly photo-backed poster PNG highlighting current stock prices for ${topNames}. Include clear directions to Lumino Market Zone and bulk bag options for schools & retailers.`,
       approvalNote: 'Draft only — owner sets up and approves inside Meta Ads Manager.',
     },
     {
       id: 'ad-tiktok-local',
-      platform: 'TikTok Promote (Local Video Boost)',
+      platform: 'TikTok Promote (Local Poster Boost)',
       objective: 'Reach households, restaurants & caterers nearby',
       targeting: `Busia / Eastern Uganda around ${loc} · ${audText}`,
       budgetUgx: tiktokBudget,
       sharePct: 25,
       duration: '5 days',
-      creativeIdea: `Promote a 20-second bilingual (English + Luganda) grain quality & weighing video showcasing ${topNames} straight from the store sacks.`,
-      approvalNote: 'Draft only — owner reviews video and approves spend manually.',
+      creativeIdea: `Promote the bilingual (English + Luganda) 1080×1080 poster PNG${includeStorePhoto ? ' featuring your clean store aisle photo' : ''} showcasing ${topNames} straight from the store.`,
+      approvalNote: 'Draft only — owner reviews poster PNG and approves spend manually.',
     },
     {
       id: 'ad-whatsapp-prep',
-      platform: 'WhatsApp Catalog & Status Campaign',
+      platform: 'WhatsApp Status Poster PNG Campaign',
       objective: 'Repeat orders from opted-in buyers only',
       targeting: `Opted-in customers near ${loc} (excludes opted-out & non-consent contacts)`,
       budgetUgx: waBudget,
       sharePct: 15,
       duration: 'Weekly',
-      creativeIdea: `Reserve for data/boosted Click-to-WhatsApp ads leading new buyers to opt in before sending price lists for ${topNames}.`,
-      approvalNote: 'Draft only — only opted-in customers may be messaged.',
+      creativeIdea: `${photoLead}Share only the poster PNG on WhatsApp Status and Click-to-WhatsApp ads leading buyers to opt in for ${topNames}.`,
+      approvalNote: 'Draft only — only opted-in customers may receive offer posters.',
     },
     {
       id: 'ad-gbp-local',
-      platform: 'Google Business Profile & Local Print Flyer',
+      platform: 'Google Business Profile & Local Print Poster',
       objective: 'Capture "grain & produce near me" searches & walk-ins',
       targeting: `Walk-in buyers, schools & caterers around ${loc}`,
       budgetUgx: gbpBudget,
       sharePct: Math.round((gbpBudget / safeBudget) * 100),
       duration: '7 days',
-      creativeIdea: `Print crisp A4 market price posters for the shopfront / nearby noticeboards and update Google Business Profile stock photos & hours.`,
+      creativeIdea: `${includeStorePhoto ? 'Upload your photo-backed poster PNG to Google Business Profile updates and print ' : 'Print crisp '}A4 market price posters for the shopfront / nearby noticeboards.`,
       approvalNote: 'Draft only — owner approves printing and posting.',
     },
   ];
@@ -555,9 +562,11 @@ export function generateOfflineMarketingPlan(params: {
   discountPct: number;
   missingExpenses: boolean;
   excludedOutOfStockCount: number;
+  includeStorePhoto?: boolean;
 }): MarketingPlan {
   const storeName = (params.storeName || DEFAULT_STORE_NAME).trim();
   const location = (params.location || DEFAULT_STORE_LOCATION).trim();
+  const includeStorePhoto = params.includeStorePhoto !== false;
   const audiences: MarketingAudience[] =
     params.audiences.length > 0 ? params.audiences : ['Households', 'Retailers', 'Restaurants'];
   const discountPct = Math.max(0, Math.min(90, isValidNumber(params.discountPct) ? params.discountPct : 0));
@@ -574,7 +583,7 @@ export function generateOfflineMarketingPlan(params: {
     );
   }
 
-  const paidAds = buildPaidAdPlan(params.budgetUgx, location, audiences, params.products);
+  const paidAds = buildPaidAdPlan(params.budgetUgx, location, audiences, params.products, includeStorePhoto);
 
   if (params.products.length === 0) {
     dataWarnings.push(
@@ -598,18 +607,18 @@ export function generateOfflineMarketingPlan(params: {
     };
   }
 
-  // Day-by-day schedule covering ALL 6 platforms + all 4 content types
+  // Day-by-day schedule covering ALL 6 platforms as shareable 1080×1080 Poster PNGs
   const schedule: Array<{
     day: (typeof WEEK_DAYS)[number];
     platform: MarketingPlatform;
     contentType: MarketingContentType;
   }> = [
-    { day: 'Monday', platform: 'WhatsApp Status', contentType: 'post' },
+    { day: 'Monday', platform: 'WhatsApp Status', contentType: 'poster' },
     { day: 'Tuesday', platform: 'Facebook', contentType: 'poster' },
-    { day: 'Wednesday', platform: 'TikTok', contentType: 'video_script' },
+    { day: 'Wednesday', platform: 'TikTok', contentType: 'poster' },
     { day: 'Thursday', platform: 'Instagram', contentType: 'poster' },
     { day: 'Friday', platform: 'X', contentType: 'offer' },
-    { day: 'Saturday', platform: 'Google Business Profile', contentType: 'post' },
+    { day: 'Saturday', platform: 'Google Business Profile', contentType: 'poster' },
     { day: 'Sunday', platform: 'WhatsApp Status', contentType: 'offer' },
   ];
 
@@ -632,41 +641,26 @@ export function generateOfflineMarketingPlan(params: {
     const priceLineEn =
       isOffer && activeDiscount > 0
         ? `Special Offer: ${offerPriceTxt} / ${product.unit} (was ${regularPriceTxt}, ${activeDiscount}% off)`
-        : `Current Price: ${regularPriceTxt} / ${product.unit}`;
+        : `Price: ${regularPriceTxt} / ${product.unit}`;
     const priceLineLg =
       isOffer && activeDiscount > 0
-        ? `Omuwendo ogw'enjawulo: ${offerPriceTxt} / ${product.unit} (gwabadde ${regularPriceTxt}, okukendeeza ${activeDiscount}%)`
-        : `Omuwendo gw'essaawa eno: ${regularPriceTxt} / ${product.unit}`;
+        ? `Offer ya Wiiki: ${offerPriceTxt} / ${product.unit} (gwabadde ${regularPriceTxt}, okukendeeza ${activeDiscount}%)`
+        : `Omuwendo: ${regularPriceTxt} / ${product.unit}`;
 
-    let title = `${slot.day}: ${product.name} for ${audience}`;
-    let englishText = '';
-    let lugandaText = '';
-    let visualBrief = '';
-    const callToAction = `Visit ${storeName} at ${location} today (stock available: ${product.qtyInStock} ${product.unit}). Reply to reserve — no obligation.`;
+    const title = isOffer && activeDiscount > 0
+      ? `Offer Poster (${activeDiscount}% off): ${product.name}`
+      : `${slot.platform} Poster: ${product.name}`;
+    const callToAction = `Visit ${storeName} at ${location} (${product.qtyInStock} ${product.unit} in stock).`;
 
-    if (slot.contentType === 'video_script') {
-      title = `Short Video Script: Fresh ${product.name}`;
-      englishText = `[0-3s Hook] Looking for clean, dry ${product.name} near ${location}?\n[4-12s Show Stock] Scoop and show a clean sack of ${product.name} at ${storeName}. ${priceLineEn}. ${product.qtyInStock} ${product.unit} ready in store.\n[13-20s Audience] Perfect for ${audience.toLowerCase()} buying single or bulk units.\n[21-25s CTA] Visit us at ${location} or message us to reserve. Reply STOP anytime to opt out of offers.`;
-      lugandaText = `[0-3s] Onoonya ${product.name} ennungi era enkalu okumpi ne ${location}?\n[4-12s] Laga ekisawo kya ${product.name} e ${storeName}. ${priceLineLg}. Tulina ${product.qtyInStock} ${product.unit} mu sitowa.\n[13-20s] Kirungi nnyo eri ${lugAud} abagula ebitono oba mu bungi.\n[21-25s] Tukyalire e ${location} oba tuweereze obubaka okukuteekerawo.`;
-      visualBrief = `Vertical 9:16 video in daylight: close-up of ${product.name} texture, weighing scale, clean sack label, and storefront sign at ${location}.`;
-    } else if (slot.contentType === 'poster') {
-      title = `Poster Copy: ${product.name} In Stock`;
-      englishText = `${storeName}\n${location}\n\nIN STOCK NOW: ${product.name}\n${priceLineEn}\nAvailable: ${product.qtyInStock} ${product.unit}\nIdeal for ${audience}`;
-      lugandaText = `${storeName}\n${location}\n\nBIRI MU SITOWA: ${product.name}\n${priceLineLg}\nEbiriwo: ${product.qtyInStock} ${product.unit}\nBirungi eri ${lugAud}`;
-      visualBrief = `Clean square 1080×1080 poster with warm harvest colors, bold price tag (${regularPriceTxt}), store name, and clear Lumino Market Zone location.`;
-    } else if (slot.contentType === 'offer') {
-      title = isOffer && activeDiscount > 0
-        ? `Offer (${activeDiscount}% off): ${product.name}`
-        : `Weekly Value Spotlight: ${product.name}`;
-      englishText = `${activeDiscount > 0 ? 'WEEKLY STORE OFFER' : 'AVAILABLE THIS WEEK'} at ${storeName} (${location})!\n${product.name} — ${priceLineEn}.\nStock on hand: ${product.qtyInStock} ${product.unit}. Great for ${audience.toLowerCase()}!\nTo opt out of future offers, reply STOP.`;
-      lugandaText = `${LUGANDA_GREETING[slot.day]} ${activeDiscount > 0 ? 'OFFER YA WIIKI' : 'EBIRIWO WIIKI ENO'} ku ${storeName} (${location})!\n${product.name} — ${priceLineLg}.\nMu sitowa: ${product.qtyInStock} ${product.unit}. Kirungi eri ${lugAud}!\nBw'oba toyagala bubaka bwaffe bwa offer, ddamu STOP.`;
-      visualBrief = `Price callout graphic highlighting ${product.name}, ${isOffer && activeDiscount > 0 ? offerPriceTxt : regularPriceTxt}, and Lumino Market Zone landmark.`;
-    } else {
-      title = `${slot.platform}: ${product.name} Update`;
-      englishText = `Good day from ${storeName}, ${location}! Fresh stock of ${product.name} is available today (${product.qtyInStock} ${product.unit} in stock). ${priceLineEn}. Calling all ${audience.toLowerCase()} — come early for fast service!`;
-      lugandaText = `${LUGANDA_GREETING[slot.day]} Okuva e ${storeName}, ${location}! ${product.name} eriwo leero (${product.qtyInStock} ${product.unit} mu sitowa). ${priceLineLg}. Tukwaniriza mmwe ${lugAud}!`;
-      visualBrief = `Crisp real photo of ${product.name} sacks neatly stacked in the store with the price card visible.`;
-    }
+    const englishText = isOffer
+      ? `${activeDiscount > 0 ? 'WEEKLY OFFER' : 'FEATURED STOCK'} at ${storeName}! ${product.name} — ${priceLineEn}. ${product.qtyInStock} ${product.unit} ready for ${audience.toLowerCase()}.`
+      : `Fresh ${product.name} in stock at ${storeName}, ${location}! ${priceLineEn}. ${product.qtyInStock} ${product.unit} ready for ${audience.toLowerCase()}.`;
+
+    const lugandaText = isOffer
+      ? `${LUGANDA_GREETING[slot.day]} ${product.name} ku ${storeName} — ${priceLineLg}. Mu sitowa: ${product.qtyInStock} ${product.unit} eri ${lugAud}.`
+      : `${LUGANDA_GREETING[slot.day]} ${product.name} ennungi eriwo e ${storeName}! ${priceLineLg}. Tulina ${product.qtyInStock} ${product.unit} eri ${lugAud}.`;
+
+    const visualBrief = `${includeStorePhoto ? '1080×1080 PNG poster with your attached store interior photo hero banner, ' : '1080×1080 PNG poster with '}bold ${isOffer && activeDiscount > 0 ? offerPriceTxt : regularPriceTxt} price callout, ${product.name} headline, and ${location} footer.`;
 
     return {
       id: `cal-${idx + 1}-${slot.day.toLowerCase()}`,
@@ -700,7 +694,7 @@ export function generateOfflineMarketingPlan(params: {
     discountPct,
     audiences,
     weekLabel: `Week of ${new Date().toISOString().slice(0, 10)}`,
-    summaryNote: `7-day calendar across all 6 platforms using ${params.products.length} in-stock product(s). Draft only — review and approve before posting.`,
+    summaryNote: `7-day shareable PNG poster schedule across all 6 platforms using ${params.products.length} in-stock product(s). Review and share PNG posters only.`,
     dataWarnings: uniqueWarnings,
     calendar,
     paidAds,
@@ -845,9 +839,217 @@ export function renderMarketingPosterDataUrl(
   ctx.fillText(`Find us at ${location}`, 64, 1020);
   ctx.fillStyle = '#633A1E';
   ctx.font = '20px Arial, sans-serif';
-  ctx.fillText('Draft poster — review & approve before sharing. Reply STOP to opt out of offers.', 64, 1054);
+  ctx.fillText(`${storeName.slice(0, 42)} · Fresh grain & produce daily · Reply STOP to opt out.`, 64, 1054);
 
   return canvas.toDataURL('image/png');
+}
+
+function loadHtmlImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Failed to load poster image'));
+    img.src = src;
+  });
+}
+
+/**
+ * Renders a 1080×1080 PNG marketing poster backed by the store's real photo in the hero banner.
+ * Falls back cleanly to `renderMarketingPosterDataUrl` if no photo URL is provided or loading fails.
+ */
+export async function renderMarketingPosterWithPhotoDataUrl(
+  item: MarketingCalendarItem,
+  storeName: string,
+  location: string,
+  currency: CurrencyCode,
+  photoUrl?: string | null
+): Promise<string> {
+  if (!photoUrl) {
+    return renderMarketingPosterDataUrl(item, storeName, location, currency);
+  }
+
+  let img: HTMLImageElement;
+  try {
+    img = await loadHtmlImage(photoUrl);
+  } catch {
+    return renderMarketingPosterDataUrl(item, storeName, location, currency);
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 1080;
+  canvas.height = 1080;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return renderMarketingPosterDataUrl(item, storeName, location, currency);
+  }
+
+  // Clean warm harvest background
+  ctx.fillStyle = '#FCF9F3';
+  ctx.fillRect(0, 0, 1080, 1080);
+
+  // Top 370px Store Photo Hero Banner (cover crop centered)
+  const heroH = 370;
+  const imgAspect = img.naturalWidth > 0 && img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 16 / 9;
+  const boxAspect = 1080 / heroH;
+  let sx = 0;
+  let sy = 0;
+  let sw = img.naturalWidth || 1080;
+  let sh = img.naturalHeight || heroH;
+  if (imgAspect > boxAspect) {
+    sw = sh * boxAspect;
+    sx = Math.max(0, (img.naturalWidth - sw) / 2);
+  } else {
+    sh = sw / boxAspect;
+    sy = Math.max(0, (img.naturalHeight - sh) / 2);
+  }
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, 1080, heroH);
+
+  // Contrast gradient scrim over hero photo (>= 4.5:1 text legibility)
+  const scrim = ctx.createLinearGradient(0, 0, 0, heroH);
+  scrim.addColorStop(0, 'rgba(20, 12, 6, 0.72)');
+  scrim.addColorStop(0.45, 'rgba(20, 12, 6, 0.35)');
+  scrim.addColorStop(1, 'rgba(20, 12, 6, 0.88)');
+  ctx.fillStyle = scrim;
+  ctx.fillRect(0, 0, 1080, heroH);
+
+  // Platform & audience label at top left over scrim
+  ctx.fillStyle = '#CCFBF1';
+  ctx.font = 'bold 24px Arial, sans-serif';
+  ctx.fillText(`${item.platform.toUpperCase()}  •  FOR ${item.audience.toUpperCase()}`, 56, 56);
+
+  // Store name & location anchored at bottom of hero photo
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 46px Georgia, serif';
+  ctx.fillText(storeName.slice(0, 38), 56, heroH - 64);
+
+  ctx.fillStyle = '#FCD34D';
+  ctx.font = '600 26px Arial, sans-serif';
+  ctx.fillText(location.slice(0, 58), 56, heroH - 24);
+
+  // Teal accent rule
+  ctx.fillStyle = '#0F766E';
+  ctx.fillRect(0, heroH, 1080, 12);
+
+  // Product headline + price row
+  let y = heroH + 68;
+  ctx.fillStyle = '#1C0E05';
+  ctx.font = 'bold 52px Georgia, serif';
+  const nameLines = wrapCanvasText(ctx, item.productName, 968).slice(0, 1);
+  for (const line of nameLines) {
+    ctx.fillText(line, 56, y);
+  }
+  y += 28;
+
+  const hasOffer = item.offerDiscountPct && item.offerDiscountPct > 0 && item.safety;
+  const displayPrice = hasOffer
+    ? formatMoney(item.safety!.offerPrice, currency)
+    : formatMoney(item.sellingPrice, currency);
+
+  ctx.fillStyle = hasOffer && item.safety?.status === 'warning-below-cost' ? '#991B1B' : '#0F766E';
+  ctx.fillRect(56, y, 968, 106);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 48px monospace';
+  ctx.fillText(displayPrice, 88, y + 66);
+
+  ctx.fillStyle = '#CCFBF1';
+  ctx.font = '600 22px Arial, sans-serif';
+  const subPriceLabel = hasOffer
+    ? `WAS ${formatMoney(item.sellingPrice, currency)} (${item.offerDiscountPct}% OFF)`
+    : 'FRESH IN-STORE PRICE';
+  ctx.fillText(subPriceLabel, 88, y + 94);
+
+  y += 148;
+
+  // English copy
+  ctx.fillStyle = '#0F766E';
+  ctx.font = 'bold 22px Arial, sans-serif';
+  ctx.fillText('ENGLISH', 56, y);
+  y += 32;
+  ctx.fillStyle = '#2E170A';
+  ctx.font = '24px Arial, sans-serif';
+  const enLines = wrapCanvasText(ctx, item.englishText.replace(/\n+/g, ' '), 968).slice(0, 3);
+  for (const line of enLines) {
+    ctx.fillText(line, 56, y);
+    y += 32;
+  }
+
+  y += 16;
+
+  // Luganda copy
+  ctx.fillStyle = '#0F766E';
+  ctx.font = 'bold 22px Arial, sans-serif';
+  ctx.fillText('LUGANDA', 56, y);
+  y += 32;
+  ctx.fillStyle = '#2E170A';
+  ctx.font = '24px Arial, sans-serif';
+  const lgLines = wrapCanvasText(ctx, item.lugandaText.replace(/\n+/g, ' '), 968).slice(0, 3);
+  for (const line of lgLines) {
+    ctx.fillText(line, 56, y);
+    y += 32;
+  }
+
+  // Footer bar
+  ctx.fillStyle = '#EFE9DD';
+  ctx.fillRect(0, 976, 1080, 104);
+  ctx.fillStyle = '#1C0E05';
+  ctx.font = 'bold 24px Arial, sans-serif';
+  ctx.fillText(`Find us at ${location}`, 56, 1022);
+  ctx.fillStyle = '#633A1E';
+  ctx.font = '19px Arial, sans-serif';
+  ctx.fillText(`${storeName.slice(0, 42)} · Fresh grain & produce daily · Reply STOP to opt out.`, 56, 1054);
+
+  return canvas.toDataURL('image/png');
+}
+
+export async function shareImageAsset(params: {
+  src: string;
+  filename: string;
+  title?: string;
+  text?: string;
+  imageOnly?: boolean;
+}): Promise<'shared' | 'downloaded'> {
+  const imageOnly = params.imageOnly !== false;
+  try {
+    const res = await fetch(params.src);
+    const blob = await res.blob();
+    const mimeType = blob.type || (params.filename.endsWith('.jpg') ? 'image/jpeg' : 'image/png');
+    const file = new File([blob], params.filename, { type: mimeType });
+    const nav = navigator as Navigator & { canShare?: (data: ShareData) => boolean };
+    const shareData: ShareData = imageOnly
+      ? { files: [file] }
+      : {
+          ...(params.title ? { title: params.title } : {}),
+          ...(params.text ? { text: params.text } : {}),
+          files: [file],
+        };
+    if (typeof nav.share === 'function' && (!nav.canShare || nav.canShare({ files: [file] }))) {
+      await nav.share(shareData);
+      return 'shared';
+    }
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw err;
+    }
+  }
+  downloadDataUrl(params.src, params.filename);
+  return 'downloaded';
+}
+
+export async function copyPngDataUrl(dataUrl: string): Promise<'copied' | 'unsupported'> {
+  try {
+    if (typeof navigator === 'undefined' || typeof navigator.clipboard?.write !== 'function' || typeof ClipboardItem === 'undefined') {
+      return 'unsupported';
+    }
+    const res = await fetch(dataUrl);
+    const blob = await res.blob();
+    const pngBlob = blob.type === 'image/png' ? blob : new Blob([blob], { type: 'image/png' });
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+    return 'copied';
+  } catch {
+    return 'unsupported';
+  }
 }
 
 export function downloadDataUrl(dataUrl: string, filename: string): void {
@@ -958,6 +1160,7 @@ export function loadMarketingPrefs(ownerId: string): MarketingPreferences {
       selectedProductIds: Array.isArray(parsed.selectedProductIds)
         ? parsed.selectedProductIds.filter((id) => typeof id === 'string')
         : [],
+      includeStorePhoto: typeof parsed.includeStorePhoto === 'boolean' ? parsed.includeStorePhoto : true,
     };
   } catch {
     return DEFAULT_MARKETING_PREFS;

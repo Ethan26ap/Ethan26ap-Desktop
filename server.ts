@@ -779,6 +779,10 @@ ${dataGaps.length > 0 ? dataGaps.map((g) => `  • ${g}`).join('\n') : '  • No
       const discountPct = Number.isFinite(Number(body.discountPct))
         ? Math.max(0, Math.min(90, Number(body.discountPct)))
         : 0;
+      const storePhotoAvailable = body.storePhotoAvailable !== false;
+      const storePhotoDescription =
+        cleanStr(body.storePhotoDescription, 320) ||
+        'Sunlit retail & wholesale grain and produce store interior showing wooden shelves of fresh papayas, bananas, avocados, tomatoes, leafy greens, and pineapples alongside labeled burlap sacks of maize, beans, millet, and rice with wooden scoops.';
 
       const audiences = Array.isArray(body.audiences)
         ? body.audiences
@@ -825,28 +829,31 @@ ${dataGaps.length > 0 ? dataGaps.map((g) => `  • ${g}`).join('\n') : '  • No
         return `- ${p.name} | Unit: ${p.unit} | In stock: ${p.qtyInStock} | Selling price: ${currency} ${Math.round(p.sellingPrice).toLocaleString('en-US')} | ${floorText}`;
       });
 
+      const photoInstruction = storePhotoAvailable
+        ? `\n11. The owner has provided an authentic store promotional photo (${storePhotoDescription}). Every poster PNG uses this real store photo in the top hero banner across all 6 platforms (WhatsApp Status, Facebook, Instagram, TikTok, X, and Google Business Profile) so promotions showcase their actual shopfront & stock.`
+        : '';
+
       const systemInstruction = `You are the Marketing Agent for "${storeName}" located at "${location}".
-Your task is to generate a practical 7-day weekly marketing content calendar (Monday through Sunday) and local paid-ad budget suggestions.
+Your task is to generate a practical 7-day weekly schedule of shareable 1080×1080 PNG posters (Monday through Sunday) and local paid-ad budget suggestions. The owner shares ONLY the rendered PNG poster images across platforms—never standalone text adverts.
 
 STRICT RULES:
 1. Promote ONLY products from the in-stock list below, using their EXACT current selling prices. Never invent products, stock quantities, phone numbers, WhatsApp numbers, or bank details.
 2. Cover ALL 6 platforms across the week: "WhatsApp Status", "Facebook", "Instagram", "TikTok", "X", "Google Business Profile".
-3. Include a mix of contentType values: "post", "video_script", "poster", "offer".
-4. Write EVERY calendar entry in BOTH natural English ("englishText") AND natural, respectful Ugandan Luganda ("lugandaText").
+3. Use ONLY "poster" or "offer" for contentType (no video scripts or text-only posts). Keep englishText and lugandaText concise (1–2 crisp sentences each) so every word fits cleanly inside the 1080×1080 PNG poster layout.
+4. Write EVERY poster entry in BOTH natural English ("englishText") AND natural, respectful Ugandan Luganda ("lugandaText").
 5. Focus specifically on buyers near ${location}: ${audiences.join(', ')}.
-6. If discountPct > 0, apply it only on "offer" items, and explicitly include a clear warning in "summaryNote" if an offer falls below any product's cost+expenses floor.
-7. Include an opt-out reminder ("Reply STOP to opt out") on WhatsApp/offer copy.
-8. Never claim to have posted anything, messaged any customer, or spent any money.
-9. Paid ad suggestions must target around ${location} and sum cleanly to the provided budget (${currency} ${budgetUgx.toLocaleString('en-US')}). If budget is 0, provide organic-only guidance with budgetUgx = 0.
-10. Return ONLY valid JSON matching the requested schema.`;
+6. If discountPct > 0, apply it only on "offer" posters, and explicitly include a clear warning in "summaryNote" if an offer falls below any product's cost+expenses floor.
+7. Never claim to have posted anything, messaged any customer, or spent any money.
+8. Paid ad suggestions must target around ${location} using the generated PNG posters and sum cleanly to the provided budget (${currency} ${budgetUgx.toLocaleString('en-US')}). If budget is 0, provide organic-only PNG poster guidance with budgetUgx = 0.
+9. Return ONLY valid JSON matching the requested schema.${photoInstruction}`;
 
-      const inputPrompt = `Generate a Mon–Sun weekly content calendar and paid ad plan for:
+      const inputPrompt = `Generate a Mon–Sun weekly PNG poster schedule and paid ad plan for:
 - Store: ${storeName}
 - Location: ${location}
 - Target audiences: ${audiences.join(', ')}
-- Offer discount to test on "offer" entries: ${discountPct}%
+- Offer discount to test on "offer" posters: ${discountPct}%
 - Paid ad budget: ${currency} ${budgetUgx.toLocaleString('en-US')}
-- Currency: ${currency}
+- Currency: ${currency}${storePhotoAvailable ? `\n- Store promotional photo available: Yes (${storePhotoDescription})` : ''}
 
 In-stock products available to promote:
 ${productLines.join('\n')}`;
@@ -865,7 +872,7 @@ ${productLines.join('\n')}`;
                   type: 'string',
                   enum: ['WhatsApp Status', 'Facebook', 'Instagram', 'TikTok', 'X', 'Google Business Profile'],
                 },
-                contentType: { type: 'string', enum: ['post', 'video_script', 'poster', 'offer'] },
+                contentType: { type: 'string', enum: ['poster', 'offer'] },
                 audience: { type: 'string' },
                 productName: { type: 'string' },
                 title: { type: 'string' },
