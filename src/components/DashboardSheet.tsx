@@ -18,6 +18,7 @@ import {
   PencilLine,
   Phone,
   Play,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   User,
@@ -47,6 +48,7 @@ interface DashboardSheetProps {
   exportingExcel: boolean;
   syncMeta: LiveSyncMeta;
   pendingAutomationCount: number;
+  automationRunning?: boolean;
   onOpenAutomation: () => void;
   onOpenKpiSummary: () => void;
 }
@@ -62,6 +64,7 @@ export const DashboardSheet: React.FC<DashboardSheetProps> = ({
   exportingExcel,
   syncMeta,
   pendingAutomationCount,
+  automationRunning = false,
   onOpenAutomation,
   onOpenKpiSummary,
 }) => {
@@ -499,16 +502,23 @@ export const DashboardSheet: React.FC<DashboardSheetProps> = ({
             <button
               type="button"
               onClick={onOpenAutomation}
+              disabled={automationRunning}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap cursor-pointer ${
                 pendingAutomationCount > 0
                   ? 'v32-btn-primary text-white'
                   : 'bg-orange-50 hover:bg-orange-100 text-[#9A3412] border border-orange-200/80'
               }`}
             >
-              <Play className="w-3 h-3" />
-              {pendingAutomationCount > 0
+              {automationRunning ? (
+                <RefreshCw className="w-3 h-3 animate-spin" />
+              ) : (
+                <Play className="w-3 h-3" />
+              )}
+              {automationRunning
+                ? 'Syncing...'
+                : pendingAutomationCount > 0
                 ? `Automate (${pendingAutomationCount})`
-                : 'Auto-Sync Check'}
+                : 'Ledger Synced'}
             </button>
             <button
               type="button"

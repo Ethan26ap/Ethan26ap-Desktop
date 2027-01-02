@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, LayoutDashboard, Play } from 'lucide-react';
+import { ChevronDown, ChevronUp, LayoutDashboard, Play, RefreshCw } from 'lucide-react';
 import {
   calculateTotalCOGS,
   computeStockLeftValuation,
@@ -16,6 +16,7 @@ interface PersistentDashboardStripProps {
   onNavigate: (sheet: SheetId) => void;
   syncMeta: LiveSyncMeta;
   pendingAutomationCount: number;
+  automationRunning?: boolean;
   onOpenAutomation: () => void;
 }
 
@@ -35,6 +36,7 @@ export const PersistentDashboardStrip: React.FC<PersistentDashboardStripProps> =
   onNavigate,
   syncMeta,
   pendingAutomationCount,
+  automationRunning = false,
   onOpenAutomation,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
@@ -180,15 +182,22 @@ export const PersistentDashboardStrip: React.FC<PersistentDashboardStripProps> =
           <button
             type="button"
             onClick={onOpenAutomation}
+            disabled={automationRunning}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
               pendingAutomationCount > 0
                 ? 'bg-orange-500 hover:bg-orange-400 text-white shadow-[0_0_16px_-2px_rgba(251,146,60,0.65)]'
                 : 'bg-white/14 hover:bg-white/24 text-orange-100'
             }`}
           >
-            <Play className="w-3 h-3" />
+            {automationRunning ? (
+              <RefreshCw className="w-3 h-3 animate-spin" />
+            ) : (
+              <Play className="w-3 h-3" />
+            )}
             <span>
-              {pendingAutomationCount > 0
+              {automationRunning
+                ? 'Syncing...'
+                : pendingAutomationCount > 0
                 ? `Automate (${pendingAutomationCount})`
                 : 'Ledger Synced'}
             </span>

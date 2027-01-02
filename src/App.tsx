@@ -829,8 +829,9 @@ function WorkbookApp() {
         }
       })
       .catch((err) => {
-        setBannerError(
-          err instanceof Error ? err.message : 'Could not sync automatic cashier salary expense.'
+        console.warn(
+          '[auto-salary] Background sync error:',
+          err instanceof Error ? err.message : err
         );
       })
       .finally(() => {
@@ -906,10 +907,9 @@ function WorkbookApp() {
         }
       })
       .catch((err) => {
-        setBannerError(
-          err instanceof Error
-            ? err.message
-            : 'Could not rearrange reference numbers chronologically.'
+        console.warn(
+          '[chrono-refs] Background sync error:',
+          err instanceof Error ? err.message : err
         );
       })
       .finally(() => {
@@ -1758,33 +1758,39 @@ function WorkbookApp() {
     persistBranding({ ...branding, welcomeMessage: msg });
   };
 
-  const handleOpenAutomation = () => {
-    setAutomationResult(null);
-    setAutomationOpen(true);
-  };
+  const handleTriggerBackgroundAutomation = async (selectedKinds?: Set<AutomationTaskKind>) => {
+    if (!user || !workspaceOwnerId || automationRunning) return;
+    const kindsToRun =
+      selectedKinds ||
+      new Set<AutomationTaskKind>(automationPlan.tasks.map((t) => t.kind));
+    if (kindsToRun.size === 0) return;
 
-  const handleRunAutomation = async (selectedKinds: Set<AutomationTaskKind>) => {
-    if (!user || !workspaceOwnerId) return;
     setAutomationRunning(true);
-    setBannerError(null);
     try {
       const { appliedCount, summary } = await runLedgerAutomation(
         workspaceOwnerId,
         Boolean(workbook.profile),
         workbook,
         automationPlan,
-        selectedKinds
+        kindsToRun
       );
       if (appliedCount > 0) {
         setAutomationResult(summary);
-      } else {
-        setAutomationResult(['No pending changes required.']);
       }
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : 'Could not run ledger automation.');
+      console.warn('[ledger-automation] Background automation silent error:', err);
     } finally {
       setAutomationRunning(false);
     }
+  };
+
+  const handleOpenAutomation = () => {
+    // Run automation quietly in the background without popping up any modal or notification banner
+    void handleTriggerBackgroundAutomation();
+  };
+
+  const handleRunAutomation = async (selectedKinds: Set<AutomationTaskKind>) => {
+    await handleTriggerBackgroundAutomation(selectedKinds);
   };
 
   const handleSeedPosSample = async () => {
@@ -2138,6 +2144,7 @@ function WorkbookApp() {
         dashboardLiveStats={dashboardLiveStats}
         syncMeta={syncMeta}
         pendingAutomationCount={automationPlan.totalActions}
+        automationRunning={automationRunning}
         onOpenAutomation={handleOpenAutomation}
         userEmail={user.email}
         userName={user.displayName}
@@ -2344,6 +2351,7 @@ function WorkbookApp() {
                   stats={dashboardLiveStats}
                   syncMeta={syncMeta}
                   pendingAutomationCount={automationPlan.totalActions}
+                  automationRunning={automationRunning}
                   onOpenAutomation={handleOpenAutomation}
                   onOpenKpiSummary={() => setKpiSummaryOpen(true)}
                   desktopSidebarOpen={desktopSidebarOpen}
@@ -2362,6 +2370,7 @@ function WorkbookApp() {
                     onNavigate={setActiveSheet}
                     syncMeta={syncMeta}
                     pendingAutomationCount={automationPlan.totalActions}
+                    automationRunning={automationRunning}
                     onOpenAutomation={handleOpenAutomation}
                   />
                 )}
@@ -2377,6 +2386,7 @@ function WorkbookApp() {
                   exportingExcel={exportingExcel}
                   syncMeta={syncMeta}
                   pendingAutomationCount={automationPlan.totalActions}
+                  automationRunning={automationRunning}
                   onOpenAutomation={handleOpenAutomation}
                   onOpenKpiSummary={() => setKpiSummaryOpen(true)}
                 />
@@ -3441,6 +3451,7 @@ function WorkbookApp() {
       <FloatingQuickDock
         activeSheet={activeSheet}
         pendingAutomationCount={automationPlan.totalActions}
+        automationRunning={automationRunning}
         onNavigate={setActiveSheet}
         onOpenAutomation={handleOpenAutomation}
         onOpenKpiSummary={() => setKpiSummaryOpen(true)}

@@ -74,6 +74,7 @@ interface SidebarProps {
   dashboardLiveStats: DashboardLiveStats;
   syncMeta: LiveSyncMeta;
   pendingAutomationCount: number;
+  automationRunning?: boolean;
   onOpenAutomation: () => void;
   userEmail?: string | null;
   userName?: string | null;
@@ -234,6 +235,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   dashboardLiveStats,
   syncMeta,
   pendingAutomationCount,
+  automationRunning = false,
   onOpenAutomation,
   userEmail,
   userName,
@@ -486,6 +488,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </span>
           <button
             type="button"
+            disabled={automationRunning}
             onClick={() => {
               onCloseMobile();
               onOpenAutomation();
@@ -496,8 +499,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 : 'text-orange-100 hover:text-white hover:bg-white/15'
             }`}
           >
-            <Play className="w-2.5 h-2.5" />
-            <span>{pendingAutomationCount > 0 ? `Fix ${pendingAutomationCount}` : 'Auto'}</span>
+            {automationRunning ? (
+              <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+            ) : (
+              <Play className="w-2.5 h-2.5" />
+            )}
+            <span>
+              {automationRunning
+                ? 'Syncing...'
+                : pendingAutomationCount > 0
+                ? `Fix ${pendingAutomationCount}`
+                : 'Ledger Synced'}
+            </span>
           </button>
         </div>
       </div>

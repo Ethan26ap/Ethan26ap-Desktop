@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   PanelLeft,
   Play,
+  RefreshCw,
   ScanSearch,
 } from 'lucide-react';
 import type { LiveSyncMeta } from '../lib/ledgerAutomation';
@@ -20,6 +21,7 @@ interface FloatingDashboardTabsProps {
   stats: DashboardLiveStats;
   syncMeta: LiveSyncMeta;
   pendingAutomationCount: number;
+  automationRunning?: boolean;
   onOpenAutomation: () => void;
   onOpenKpiSummary: () => void;
   desktopSidebarOpen: boolean;
@@ -32,6 +34,7 @@ export const FloatingDashboardTabs: React.FC<FloatingDashboardTabsProps> = ({
   stats,
   syncMeta,
   pendingAutomationCount,
+  automationRunning = false,
   onOpenAutomation,
   onOpenKpiSummary,
   desktopSidebarOpen,
@@ -150,15 +153,22 @@ export const FloatingDashboardTabs: React.FC<FloatingDashboardTabsProps> = ({
           <button
             type="button"
             onClick={onOpenAutomation}
+            disabled={automationRunning}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
               pendingAutomationCount > 0
                 ? 'v32-btn-primary text-white'
                 : 'bg-orange-50 hover:bg-orange-100 border border-orange-200/80 text-orange-800'
             }`}
           >
-            <Play className="w-3 h-3" />
+            {automationRunning ? (
+              <RefreshCw className="w-3 h-3 animate-spin" />
+            ) : (
+              <Play className="w-3 h-3" />
+            )}
             <span>
-              {pendingAutomationCount > 0
+              {automationRunning
+                ? 'Syncing...'
+                : pendingAutomationCount > 0
                 ? `Automate (${pendingAutomationCount})`
                 : 'Ledger Synced'}
             </span>

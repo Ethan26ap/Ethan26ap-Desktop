@@ -215,9 +215,7 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
           dashboardLiveStats={dashboardLiveStats}
           syncMeta={syncMeta}
           pendingAutomationCount={0}
-          onOpenAutomation={() =>
-            setNotice('Connect to the internet and sign in online to run automated ledger fixes.')
-          }
+          onOpenAutomation={() => {}}
           userEmail={session.email}
           userName={activeOperator?.fullName || session.displayName}
           activeOperator={
@@ -361,9 +359,7 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
                 exportingExcel={exportingExcel}
                 syncMeta={syncMeta}
                 pendingAutomationCount={0}
-                onOpenAutomation={() =>
-                  setNotice('Connect to the internet and sign in online to run automation.')
-                }
+                onOpenAutomation={() => {}}
                 onOpenKpiSummary={() => setKpiSummaryOpen(true)}
               />
             )}
@@ -469,9 +465,7 @@ export const OfflineWorkspaceView: React.FC<OfflineWorkspaceViewProps> = ({
         data={offlineWorkbook}
         onNavigate={handleSelectSheet}
         onExportExcel={(yr) => void handleExportExcel(yr)}
-        onOpenAutomation={() =>
-          setNotice('Connect to the internet and sign in online to run automation.')
-        }
+        onOpenAutomation={() => {}}
         readOnly
         viewerRole={activeOperator?.role || 'Offline View'}
       />

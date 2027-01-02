@@ -5,6 +5,7 @@ import {
   PanelLeft,
   Play,
   Receipt,
+  RefreshCw,
   ShoppingCart,
   SlidersHorizontal,
   TrendingUp,
@@ -16,6 +17,7 @@ import type { SheetId } from '../types/workbook';
 interface FloatingQuickDockProps {
   activeSheet: SheetId;
   pendingAutomationCount: number;
+  automationRunning?: boolean;
   onNavigate: (sheet: SheetId) => void;
   onOpenAutomation: () => void;
   onOpenKpiSummary: () => void;
@@ -25,6 +27,7 @@ interface FloatingQuickDockProps {
 export const FloatingQuickDock: React.FC<FloatingQuickDockProps> = ({
   activeSheet,
   pendingAutomationCount,
+  automationRunning = false,
   onNavigate,
   onOpenAutomation,
   onOpenKpiSummary,
@@ -95,17 +98,24 @@ export const FloatingQuickDock: React.FC<FloatingQuickDockProps> = ({
         <button
           type="button"
           onClick={onOpenAutomation}
+          disabled={automationRunning}
           className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
             pendingAutomationCount > 0
               ? 'bg-amber-400 hover:bg-amber-300 text-stone-950'
               : 'bg-white/10 hover:bg-white/20 text-white'
           }`}
         >
-          <Play className="w-3 h-3" />
+          {automationRunning ? (
+            <RefreshCw className="w-3 h-3 animate-spin" />
+          ) : (
+            <Play className="w-3 h-3" />
+          )}
           <span>
-            {pendingAutomationCount > 0
+            {automationRunning
+              ? 'Syncing...'
+              : pendingAutomationCount > 0
               ? `Automate (${pendingAutomationCount})`
-              : 'Automate'}
+              : 'Ledger Synced'}
           </span>
         </button>
       </div>
