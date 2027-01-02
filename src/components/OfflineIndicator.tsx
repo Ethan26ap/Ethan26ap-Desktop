@@ -55,6 +55,10 @@ export const OfflineIndicator: React.FC = () => {
   }
 
   if (!isOnline) {
+    const isDesktopOrAndroid = typeof window !== 'undefined' && 'ledgerDesktop' in window;
+    if (isDesktopOrAndroid) {
+      return null;
+    }
     return (
       <div
         role="status"
