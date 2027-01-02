@@ -10,8 +10,8 @@ android {
         applicationId "ug.ledgersheet.app"
         minSdk 24
         targetSdk 34
-        versionCode (project.findProperty("versionCode") ?: "1").toInteger()
-        versionName (project.findProperty("versionName") ?: "1.0").toString()
+        versionCode = (project.findProperty("versionCode") ?: "1").toString().toInteger()
+        versionName = (project.findProperty("versionName") ?: "1.0").toString()
     }
 
     sourceSets {
