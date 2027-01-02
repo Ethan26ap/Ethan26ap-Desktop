@@ -530,8 +530,8 @@ public class MainActivity extends Activity {
                             if (token != null && !token.isEmpty()) {
                                 List<String> granted = new ArrayList<String>();
                                 if (result.getGrantedScopes() != null) {
-                                    for (Scope sc : result.getGrantedScopes()) {
-                                        granted.add(sc.getScopeUri());
+                                    for (String sc : result.getGrantedScopes()) {
+                                        granted.add(sc);
                                     }
                                 }
                                 notifyAuthSuccess(callbackId, token, granted);
@@ -641,8 +641,8 @@ public class MainActivity extends Activity {
                 if (accessToken != null && !accessToken.isEmpty()) {
                     List<String> granted = new ArrayList<String>();
                     if (authorizationResult.getGrantedScopes() != null) {
-                        for (Scope sc : authorizationResult.getGrantedScopes()) {
-                            granted.add(sc.getScopeUri());
+                        for (String sc : authorizationResult.getGrantedScopes()) {
+                            granted.add(sc);
                         }
                     }
                     notifyAuthSuccess(cbId, accessToken, granted);
