@@ -3,6 +3,7 @@ package ug.ledgersheet.app;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentSender;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -11,6 +12,15 @@ import android.print.PrintManager;
 import android.util.Base64;
 import android.webkit.*;
 import android.widget.Toast;
+import com.google.android.gms.auth.api.identity.AuthorizationClient;
+import com.google.android.gms.auth.api.identity.AuthorizationRequest;
+import com.google.android.gms.auth.api.identity.AuthorizationResult;
+import com.google.android.gms.auth.api.identity.Identity;
+import com.google.android.gms.common.api.ApiException;
+import com.google.android.gms.common.api.CommonStatusCodes;
+import com.google.android.gms.common.api.Scope;
+import com.google.android.gms.tasks.OnFailureListener;
+import com.google.android.gms.tasks.OnSuccessListener;
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -22,7 +32,7 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
     // Never change this address: saved logins and offline data belong to it.
     private static final String HOME = "https://localhost/";
-    private static final int SAVE = 1, PICK = 2;
+    private static final int SAVE = 1, PICK = 2, RC_WORKSPACE_AUTH = 101;
     private final Map<String, byte[]> files = new HashMap<String, byte[]>();
     private final Handler handler = new Handler();
     private WebView web;
@@ -33,6 +43,7 @@ public class MainActivity extends Activity {
     private volatile boolean destroyed = false;
     private volatile String lastUpdateTag = "";
     private volatile String pendingGoogleAuthUrl = null;
+    private volatile String pendingAuthCallbackId = null;
     private Runnable pendingRestart = null;
 
     @Override
@@ -383,6 +394,20 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void requestWorkspaceAuth(final String callbackId, final String scopesJson, final String hint) {
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    String currentUrl = web != null ? web.getUrl() : "";
+                    if (currentUrl == null || !currentUrl.startsWith(HOME)) {
+                        notifyAuthFailure(callbackId, "forbidden", "Only app pages on https://localhost/ may request authorization.");
+                        return;
+                    }
+                    startWorkspaceAuth(callbackId, scopesJson, hint);
+                }
+            });
+        }
+
+        @JavascriptInterface
         public String consumePendingGoogleAuth() {
             String url = pendingGoogleAuthUrl;
             pendingGoogleAuthUrl = null;
@@ -454,8 +479,183 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void startWorkspaceAuth(final String callbackId, final String scopesJson, final String hint) {
+        if (callbackId == null || callbackId.trim().isEmpty()) return;
+
+        List<Scope> requestedScopes = new ArrayList<Scope>();
+        try {
+            JSONArray arr = new JSONArray(scopesJson != null ? scopesJson : "[]");
+            for (int i = 0; i < arr.length(); i++) {
+                String s = arr.getString(i).trim();
+                if (!s.isEmpty()) {
+                    requestedScopes.add(new Scope(s));
+                }
+            }
+        } catch (Exception e) {
+            notifyAuthFailure(callbackId, "invalid_scopes", "Invalid scopes requested: " + e.getMessage());
+            return;
+        }
+
+        if (requestedScopes.isEmpty()) {
+            notifyAuthFailure(callbackId, "invalid_scopes", "At least one scope must be requested.");
+            return;
+        }
+
+        pendingAuthCallbackId = callbackId;
+
+        AuthorizationRequest.Builder builder = AuthorizationRequest.builder()
+                .setRequestedScopes(requestedScopes);
+
+        AuthorizationRequest request = builder.build();
+
+        Identity.getAuthorizationClient(MainActivity.this)
+                .authorize(request)
+                .addOnSuccessListener(new OnSuccessListener<AuthorizationResult>() {
+                    @Override
+                    public void onSuccess(AuthorizationResult result) {
+                        if (result.hasResolution()) {
+                            try {
+                                startIntentSenderForResult(
+                                        result.getPendingIntent().getIntentSender(),
+                                        RC_WORKSPACE_AUTH,
+                                        null, 0, 0, 0, null
+                                );
+                            } catch (IntentSender.SendIntentException e) {
+                                pendingAuthCallbackId = null;
+                                notifyAuthFailure(callbackId, "failed", "Could not start authorization dialog: " + e.getMessage());
+                            }
+                        } else {
+                            pendingAuthCallbackId = null;
+                            String token = result.getAccessToken();
+                            if (token != null && !token.isEmpty()) {
+                                List<String> granted = new ArrayList<String>();
+                                if (result.getGrantedScopes() != null) {
+                                    for (Scope sc : result.getGrantedScopes()) {
+                                        granted.add(sc.getScopeUri());
+                                    }
+                                }
+                                notifyAuthSuccess(callbackId, token, granted);
+                            } else {
+                                notifyAuthFailure(callbackId, "failed", "No access token was granted.");
+                            }
+                        }
+                    }
+                })
+                .addOnFailureListener(new OnFailureListener() {
+                    @Override
+                    public void onFailure(Exception e) {
+                        pendingAuthCallbackId = null;
+                        handleAuthException(callbackId, e);
+                    }
+                });
+    }
+
+    private void handleAuthException(final String callbackId, final Exception e) {
+        String code = "failed";
+        String message = "Google authorization failed.";
+        if (e instanceof ApiException) {
+            ApiException apiException = (ApiException) e;
+            int statusCode = apiException.getStatusCode();
+            if (statusCode == CommonStatusCodes.CANCELED || statusCode == 12501 || statusCode == 16) {
+                code = "cancelled";
+                message = "Google Workspace authorization was cancelled.";
+            } else if (statusCode == CommonStatusCodes.NETWORK_ERROR || statusCode == 7) {
+                code = "network_error";
+                message = "Network error connecting to Google. Please check your internet connection.";
+            } else if (statusCode == CommonStatusCodes.SIGN_IN_REQUIRED || statusCode == 4) {
+                code = "sign_in_required";
+                message = "Please sign into a Google account on your device to continue.";
+            } else if (statusCode == 12500) {
+                code = "failed";
+                message = "Google authorization could not be completed. Please ensure your Google account is active.";
+            } else {
+                code = "failed";
+                message = "Google authorization failed (status " + statusCode + ").";
+            }
+        } else if (e != null && e.getMessage() != null && !e.getMessage().isEmpty()) {
+            message = e.getMessage();
+        }
+        notifyAuthFailure(callbackId, code, message);
+    }
+
+    private void notifyAuthSuccess(final String callbackId, final String accessToken, final List<String> grantedScopes) {
+        runOnUiThread(new Runnable() {
+            public void run() {
+                if (destroyed || web == null) return;
+                try {
+                    JSONObject payload = new JSONObject();
+                    payload.put("accessToken", accessToken);
+                    JSONArray arr = new JSONArray();
+                    for (String s : grantedScopes) {
+                        arr.put(s);
+                    }
+                    payload.put("grantedScopes", arr);
+                    String js = "if (window.__ledgerAuthCallbacks && window.__ledgerAuthCallbacks["
+                            + JSONObject.quote(callbackId) + "]) {"
+                            + "window.__ledgerAuthCallbacks[" + JSONObject.quote(callbackId) + "].resolve("
+                            + payload.toString() + ");"
+                            + "}";
+                    web.evaluateJavascript(js, null);
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    private void notifyAuthFailure(final String callbackId, final String code, final String message) {
+        runOnUiThread(new Runnable() {
+            public void run() {
+                if (destroyed || web == null) return;
+                try {
+                    JSONObject payload = new JSONObject();
+                    payload.put("code", code);
+                    payload.put("message", message);
+                    String js = "if (window.__ledgerAuthCallbacks && window.__ledgerAuthCallbacks["
+                            + JSONObject.quote(callbackId) + "]) {"
+                            + "window.__ledgerAuthCallbacks[" + JSONObject.quote(callbackId) + "].reject("
+                            + payload.toString() + ");"
+                            + "}";
+                    web.evaluateJavascript(js, null);
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
+        if (request == RC_WORKSPACE_AUTH) {
+            final String cbId = pendingAuthCallbackId;
+            pendingAuthCallbackId = null;
+            if (cbId == null) return;
+
+            if (result == RESULT_CANCELED) {
+                notifyAuthFailure(cbId, "cancelled", "Google Workspace authorization was cancelled.");
+                return;
+            }
+
+            try {
+                AuthorizationResult authorizationResult = Identity.getAuthorizationClient(this)
+                        .getAuthorizationResultFromIntent(data);
+                String accessToken = authorizationResult.getAccessToken();
+                if (accessToken != null && !accessToken.isEmpty()) {
+                    List<String> granted = new ArrayList<String>();
+                    if (authorizationResult.getGrantedScopes() != null) {
+                        for (Scope sc : authorizationResult.getGrantedScopes()) {
+                            granted.add(sc.getScopeUri());
+                        }
+                    }
+                    notifyAuthSuccess(cbId, accessToken, granted);
+                } else {
+                    notifyAuthFailure(cbId, "failed", "No access token returned.");
+                }
+            } catch (ApiException e) {
+                handleAuthException(cbId, e);
+            } catch (Exception e) {
+                notifyAuthFailure(cbId, "failed", "Authorization error: " + e.getMessage());
+            }
+            return;
+        }
         if (request == PICK && pendingPick != null) {
             pendingPick.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
             pendingPick = null;

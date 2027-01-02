@@ -6,6 +6,8 @@ window.ledgerDesktop = {
       Android.open(String(url));
     }
   },
+  supportsNativeGoogleAuth:
+    typeof Android !== 'undefined' && typeof Android.requestWorkspaceAuth === 'function',
   supportsExternalGoogleAuth:
     typeof Android !== 'undefined' && typeof Android.consumePendingGoogleAuth === 'function',
   consumePendingGoogleAuth: function () {
@@ -13,6 +15,47 @@ window.ledgerDesktop = {
       return Android.consumePendingGoogleAuth() || '';
     }
     return '';
+  }
+};
+
+window.ledgerAndroidAuth = {
+  isAvailable: function () {
+    return typeof Android !== 'undefined' && typeof Android.requestWorkspaceAuth === 'function';
+  },
+  requestWorkspaceToken: function (scopes, options) {
+    return new Promise(function (resolve, reject) {
+      if (typeof Android === 'undefined' || typeof Android.requestWorkspaceAuth !== 'function') {
+        reject({
+          code: 'unavailable',
+          message: 'Native Google authorization is not available on this Android build.'
+        });
+        return;
+      }
+      var callbackId = 'auth_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+      window.__ledgerAuthCallbacks = window.__ledgerAuthCallbacks || {};
+      window.__ledgerAuthCallbacks[callbackId] = {
+        resolve: function (result) {
+          delete window.__ledgerAuthCallbacks[callbackId];
+          resolve(result);
+        },
+        reject: function (error) {
+          delete window.__ledgerAuthCallbacks[callbackId];
+          reject(error);
+        }
+      };
+      var scopesArr = Array.isArray(scopes) ? scopes : typeof scopes === 'string' ? [scopes] : [];
+      var scopesJson = JSON.stringify(scopesArr);
+      var hint = (options && options.hint) ? String(options.hint) : '';
+      try {
+        Android.requestWorkspaceAuth(callbackId, scopesJson, hint);
+      } catch (err) {
+        delete window.__ledgerAuthCallbacks[callbackId];
+        reject({
+          code: 'failed',
+          message: err && err.message ? err.message : 'Failed to call native Google authorization.'
+        });
+      }
+    });
   }
 };
 (function () {

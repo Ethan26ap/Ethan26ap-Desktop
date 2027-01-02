@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, RefreshCw, WifiOff, X } from 'lucide-react';
+import { AlertCircle, WifiOff, X } from 'lucide-react';
 import {
   clearOfflineSyncError,
   subscribeOfflineWrites,
@@ -11,10 +11,7 @@ export const OfflineIndicator: React.FC = () => {
   const isOnline = useOnlineStatus();
   const [pendingCount, setPendingCount] = useState(0);
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [syncingOnReconnect, setSyncingOnReconnect] = useState(false);
-  const [justSynced, setJustSynced] = useState(false);
   const wasOfflineRef = useRef(!isOnline);
-  const syncedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return subscribeOfflineWrites((count, err) => {
@@ -26,38 +23,16 @@ export const OfflineIndicator: React.FC = () => {
   useEffect(() => {
     if (!isOnline) {
       wasOfflineRef.current = true;
-      setJustSynced(false);
       return;
     }
 
     if (wasOfflineRef.current) {
       wasOfflineRef.current = false;
-      let cancelled = false;
-      setSyncingOnReconnect(true);
-      void triggerReconnectSync(true)
-        .then(() => {
-          if (cancelled) return;
-          setSyncingOnReconnect(false);
-          setJustSynced(true);
-          if (syncedTimerRef.current) window.clearTimeout(syncedTimerRef.current);
-          syncedTimerRef.current = window.setTimeout(() => {
-            setJustSynced(false);
-          }, 3500);
-        })
-        .catch(() => {
-          if (!cancelled) setSyncingOnReconnect(false);
-        });
-      return () => {
-        cancelled = true;
-      };
+      void triggerReconnectSync(true).catch(() => {
+        // Handled via subscribeOfflineWrites syncError listener
+      });
     }
   }, [isOnline]);
-
-  useEffect(() => {
-    return () => {
-      if (syncedTimerRef.current) window.clearTimeout(syncedTimerRef.current);
-    };
-  }, []);
 
   if (syncError) {
     return (
@@ -96,33 +71,6 @@ export const OfflineIndicator: React.FC = () => {
     );
   }
 
-  if (syncingOnReconnect || pendingCount > 0) {
-    return (
-      <div
-        role="status"
-        aria-live="polite"
-        className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-sky-50 border border-sky-300 shadow-lg text-xs font-semibold text-sky-950 max-w-[calc(100vw-2rem)]"
-      >
-        <RefreshCw className="w-4 h-4 text-sky-700 shrink-0 animate-spin" />
-        <span>
-          Back online — syncing {pendingCount > 0 ? `${pendingCount} saved change${pendingCount === 1 ? '' : 's'}` : 'offline changes'}...
-        </span>
-      </div>
-    );
-  }
-
-  if (justSynced) {
-    return (
-      <div
-        role="status"
-        aria-live="polite"
-        className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-300 shadow-lg text-xs font-semibold text-emerald-950 max-w-[calc(100vw-2rem)]"
-      >
-        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-        <span>All offline changes synced.</span>
-      </div>
-    );
-  }
-
+  // Back online sync runs quietly in the background without popping up in the window
   return null;
 };

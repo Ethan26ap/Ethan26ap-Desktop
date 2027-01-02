@@ -1,0 +1,42 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'ug.ledgersheet.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "ug.ledgersheet.app"
+        minSdk 24
+        targetSdk 34
+        versionCode (project.findProperty("versionCode") ?: "1").toInteger()
+        versionName (project.findProperty("versionName") ?: "1.0").toString()
+    }
+
+    sourceSets {
+        main {
+            manifest.srcFile file('../AndroidManifest.xml')
+            java.srcDirs = [file('../src')]
+            res.srcDirs = [file('src/main/res')]
+            assets.srcDirs = [file('src/main/assets')]
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-auth:21.3.0'
+    implementation 'androidx.annotation:annotation:1.9.1'
+}

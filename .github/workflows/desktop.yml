@@ -17,7 +17,11 @@ jobs:
         with:
           go-version: '1.26'
           cache: false
-      - run: sudo apt-get update && sudo apt-get install -y nsis python3-pil
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - run: sudo apt-get update && sudo apt-get install -y nsis python3-pil apksigner zipalign
       - run: npm install --legacy-peer-deps --no-audit --no-fund
       - run: /usr/bin/python3 desktop/build.py
         env:
@@ -33,7 +37,6 @@ jobs:
             echo "::error::Add the ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD secrets to build the Android app."
             exit 1
           fi
-          sudo apt-get install -y aapt apksigner zipalign android-sdk-platform-23 dalvik-exchange
           echo "$ANDROID_KEYSTORE" | base64 -d > "$RUNNER_TEMP/android.keystore"
           KEYSTORE="$RUNNER_TEMP/android.keystore" sh android/build.sh
       - run: gh release create "v${{ github.run_number }}" release/LedgerSheet-Setup.exe release/LedgerSheet.apk release/web.zip --title "UG Online Produce Store ${{ github.run_number }}" --notes "Automatic build" --latest

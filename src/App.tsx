@@ -827,10 +827,6 @@ function WorkbookApp() {
             justEffectedSalaryIdsRef.current.add(id);
           }
         }
-        if (appliedCount > 0 && summary.length > 0) {
-          setExportedFile(summary.join(' · '));
-          window.setTimeout(() => setExportedFile(null), 5000);
-        }
       })
       .catch((err) => {
         setBannerError(
@@ -907,10 +903,6 @@ function WorkbookApp() {
       .then(({ appliedCount, summary, skippedPaths }) => {
         if (skippedPaths && skippedPaths.length > 0) {
           console.warn('[chrono-refs] Skipped legacy entries:', skippedPaths);
-        }
-        if (appliedCount > 0 && summary.length > 0) {
-          setExportedFile(summary.join(' · '));
-          window.setTimeout(() => setExportedFile(null), 5000);
         }
       })
       .catch((err) => {
@@ -1310,6 +1302,53 @@ function WorkbookApp() {
       const hint = getLastWorkspaceEmail().trim();
 
       if (isAndroidPackagedRuntime()) {
+        if (
+          typeof window !== 'undefined' &&
+          window.ledgerAndroidAuth &&
+          typeof window.ledgerAndroidAuth.requestWorkspaceToken === 'function'
+        ) {
+          try {
+            const res = await window.ledgerAndroidAuth.requestWorkspaceToken(
+              ['openid', 'email', 'profile'],
+              { hint }
+            );
+            if (res?.accessToken) {
+              const signedInUser = await signInWithGoogleTokens(undefined, res.accessToken);
+              completeSignedInGoogleUser(signedInUser, rememberOffline);
+              return;
+            }
+          } catch (nativeErr: unknown) {
+            const errObj =
+              nativeErr && typeof nativeErr === 'object'
+                ? (nativeErr as { code?: string; message?: string })
+                : null;
+            const code = errObj?.code || '';
+            const rawMsg =
+              errObj?.message || (nativeErr instanceof Error ? nativeErr.message : String(nativeErr));
+            if (code === 'cancelled' || rawMsg.toLowerCase().includes('cancel')) {
+              setAuthNotice('Google sign-in was cancelled.');
+              return;
+            }
+            if (
+              code === 'network_error' ||
+              rawMsg.toLowerCase().includes('network') ||
+              !navigator.onLine
+            ) {
+              setAuthError('Network error connecting to Google. Please check your internet connection.');
+              return;
+            }
+            if (
+              code === 'forbidden' ||
+              code === 'permission_denied' ||
+              rawMsg.toLowerCase().includes('denied')
+            ) {
+              setAuthError('Permission was denied for Google sign-in.');
+              return;
+            }
+            // If native authorization fails with another code, fall through to browser bridge fallback
+          }
+        }
+
         if (!window.ledgerDesktop?.supportsExternalGoogleAuth) {
           setAuthError(
             'Install the latest Android APK update to enable Google sign-in on this device, or sign in with your email and password.'
@@ -1738,8 +1777,6 @@ function WorkbookApp() {
       );
       if (appliedCount > 0) {
         setAutomationResult(summary);
-        setExportedFile(`Ledger automated: ${summary.join(' · ')}`);
-        window.setTimeout(() => setExportedFile(null), 5000);
       } else {
         setAutomationResult(['No pending changes required.']);
       }
@@ -2235,14 +2272,12 @@ function WorkbookApp() {
 
         {/* Active Sheet Viewport */}
         <main className="flex-1 w-full max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-24">
-          {exportedFile && (
+          {exportedFile && !exportedFile.startsWith('Ledger automated:') && (
             <div className="mb-5 px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-2 text-sm text-emerald-900">
               <Check className="w-4 h-4 text-emerald-700 shrink-0" />
               <span>
                 {exportedFile.startsWith('POS sample') ? (
                   <>{exportedFile} — ready for counter sales, EFRIS receipts, and mobile money wallets.</>
-                ) : exportedFile.startsWith('Ledger automated:') ? (
-                  <>{exportedFile}</>
                 ) : (
                   <>
                     Downloaded <span className="font-mono font-medium">{exportedFile}</span>

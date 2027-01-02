@@ -20,6 +20,7 @@ import {
   auth,
   connectGoogleWorkspace,
   getLastWorkspaceEmail,
+  setWorkspaceAccessToken,
   subscribeWorkspaceToken,
   WORKSPACE_PROJECT_ID,
 } from '../firebase';
@@ -310,35 +311,76 @@ export const WorkspaceHubSheet: React.FC<WorkspaceHubSheetProps> = ({
     }
   };
 
-  const handleConnect = async () => {
+const WORKSPACE_FEATURE_SCOPES: Record<WorkspaceTab, string[]> = {
+  sheets: [
+    'https://www.googleapis.com/auth/spreadsheets',
+    'https://www.googleapis.com/auth/drive.readonly',
+    'https://www.googleapis.com/auth/drive.file',
+  ],
+  forms: [
+    'https://www.googleapis.com/auth/forms.body',
+    'https://www.googleapis.com/auth/forms.responses.readonly',
+    'https://www.googleapis.com/auth/drive.readonly',
+    'https://www.googleapis.com/auth/drive.file',
+  ],
+  chat: [
+    'https://www.googleapis.com/auth/chat.spaces.readonly',
+    'https://www.googleapis.com/auth/chat.messages',
+    'https://www.googleapis.com/auth/chat.memberships.readonly',
+  ],
+  gmail: [
+    'https://www.googleapis.com/auth/gmail.send',
+    'https://www.googleapis.com/auth/gmail.readonly',
+    'https://www.googleapis.com/auth/gmail.compose',
+  ],
+  calendar: [
+    'https://www.googleapis.com/auth/calendar.events',
+    'https://www.googleapis.com/auth/calendar.readonly',
+  ],
+};
+
+  const handleConnect = async (featureTab?: WorkspaceTab) => {
     setConnecting(true);
     setGlobalError(null);
     setChatError(null);
     try {
-      const isAndroidRuntime = Boolean(
-        window.ledgerDesktop?.isAndroid ||
-          (window.location.hostname === 'localhost' &&
-            window.location.protocol === 'https:' &&
-            !window.location.port)
-      );
+      // 1. Android Native Google Identity Services AuthorizationClient (play-services-auth)
+      if (
+        typeof window !== 'undefined' &&
+        window.ledgerAndroidAuth &&
+        typeof window.ledgerAndroidAuth.requestWorkspaceToken === 'function'
+      ) {
+        const targetTab = featureTab || activeTab;
+        const requestedScopes = WORKSPACE_FEATURE_SCOPES[targetTab] || WORKSPACE_FEATURE_SCOPES.sheets;
+        const res = await window.ledgerAndroidAuth.requestWorkspaceToken(requestedScopes, {
+          hint: rememberedEmail || auth.currentUser?.email || undefined,
+        });
+        if (!res?.accessToken) {
+          throw new Error('No access token was granted. Please try again.');
+        }
+        setWorkspaceAccessToken(res.accessToken);
+        setNeedsReconnect(false);
+        flashNotice('Connected with Google Workspace.');
+        return;
+      }
+
+      // 2. Desktop runtime (external browser loopback)
       const isDesktopRuntime = Boolean(
-        !isAndroidRuntime &&
+        typeof window !== 'undefined' &&
           window.location.hostname === 'localhost' &&
           window.location.port === '47615'
       );
-
-      if (isAndroidRuntime || isDesktopRuntime) {
+      if (isDesktopRuntime) {
         const hint = (rememberedEmail || auth.currentUser?.email || '').trim();
         const state = Array.from(
           window.crypto?.getRandomValues ? window.crypto.getRandomValues(new Uint8Array(24)) : new Uint8Array(24),
           (b) => b.toString(16).padStart(2, '0')
         ).join('');
-        const platform = isAndroidRuntime ? 'android' : 'desktop';
-        const callback = isAndroidRuntime
-          ? 'ledgersheet://auth-callback'
-          : 'http://localhost:47615/google-auth-callback';
-
-        const params = new URLSearchParams({ platform, state, callback });
+        const params = new URLSearchParams({
+          platform: 'desktop',
+          state,
+          callback: 'http://localhost:47615/google-auth-callback',
+        });
         if (hint) params.set('login_hint', hint);
         const bridgeUrl = `${(import.meta.env?.VITE_API_BASE_URL as string | undefined)?.trim() || 'https://ais-pre-67li7qocnlvex7uwwaqrda-788093872286.europe-west1.run.app'}/api/google-auth-bridge?${params.toString()}`;
 
@@ -351,15 +393,27 @@ export const WorkspaceHubSheet: React.FC<WorkspaceHubSheetProps> = ({
         return;
       }
 
+      // 3. Web runtime: signInWithPopup
       const result = await connectGoogleWorkspace(rememberedEmail);
       setNeedsReconnect(false);
       flashNotice(`Connected as ${result.user.email || 'your Google account'} for this session.`);
-    } catch (err) {
-      setGlobalError(
-        err instanceof Error
-          ? err.message
-          : 'Sign-in was cancelled or blocked. Please allow pop-ups and try again.'
-      );
+    } catch (err: unknown) {
+      const errObj = err && typeof err === 'object' ? (err as { code?: string; message?: string }) : null;
+      const code = errObj?.code || '';
+      const rawMsg = errObj?.message || (err instanceof Error ? err.message : String(err));
+      if (code === 'cancelled' || rawMsg.toLowerCase().includes('cancelled') || rawMsg.toLowerCase().includes('cancel')) {
+        flashNotice('Google Workspace authorization was cancelled.');
+        return;
+      }
+      if (code === 'network_error' || rawMsg.toLowerCase().includes('network') || !navigator.onLine) {
+        setGlobalError('Network error connecting to Google. Please check your internet connection.');
+        return;
+      }
+      if (code === 'forbidden' || code === 'permission_denied' || rawMsg.toLowerCase().includes('denied')) {
+        setGlobalError('Permission was denied for Google Workspace. Please grant the requested permissions to continue.');
+        return;
+      }
+      setGlobalError(rawMsg.replace(/^Firebase:\s*/i, ''));
     } finally {
       setConnecting(false);
     }
